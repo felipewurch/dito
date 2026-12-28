@@ -204,6 +204,12 @@ struct PanelView: View {
                 Toggle("Keep floating button on screen", isOn: $model.floating)
                 Toggle("Open at login", isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
                 Divider()
+                Picker("Model", selection: $model.speechModel) {
+                    ForEach(model.models, id: \.self) { m in
+                        Text(m.replacingOccurrences(of: "ggml-", with: "").replacingOccurrences(of: ".bin", with: "")).tag(m)
+                    }
+                }
+                Button("Open models folder") { NSWorkspace.shared.open(Whisper.modelsDir) }
                 Button("Open recordings folder") { NSWorkspace.shared.open(model.store.dir) }
                 Text("Internet access: blocked")
                 Button("Paste permission…") { model.openSettings("Privacy_Accessibility") }

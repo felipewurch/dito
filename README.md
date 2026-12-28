@@ -1,6 +1,8 @@
 # Dito
 
-macOS menu bar app that records audio and transcribes it locally with Whisper (Portuguese and English).
+Turns speech into text on your own Mac. Dito is a simple, lightweight menu bar app that records audio and transcribes it locally with Whisper, in Portuguese and English. The Whisper model can be swapped without touching the app.
+
+## What it does
 
 | Mode | Shortcut | What it does |
 |---|---|---|
@@ -8,16 +10,43 @@ macOS menu bar app that records audio and transcribes it locally with Whisper (P
 | Speak and paste | ⌃⌥D | Transcribes and pastes into the focused field |
 | Record and save | ⌃⌥G | Saves the audio to transcribe later |
 
+- Any of the three shortcuts stops the current recording.
+- A small widget shows the recording and the result, then disappears. You can also keep a microphone button on screen.
+- Every recording stays in a list, where you can copy the text, transcribe again, show the file in Finder or move it to the Trash.
+- If Dito closes during a recording or transcription, the audio is kept to transcribe later.
+- The language is detected automatically, or you can set it to Portuguese or English.
+
 ## Privacy
 
 Dito runs entirely on this Mac. At launch it asks macOS to block network access for itself and for everything it runs, including Whisper (`Offline.swift`). The kernel enforces the block, and Dito won't open if it can't be applied. Only setup uses the internet, to install `whisper-cpp` and download the models.
 
 Recordings and text are stored unencrypted in `~/Library/Application Support/Dito/Gravacoes`. Text you copy or paste goes through the system clipboard, where other apps can read it.
 
-## Requirements
+## Install
 
-- `brew install whisper-cpp` (the app calls `whisper-cli`)
-- Models in `../whisper/models`, copied into the app by `build.sh`
+You need a Mac with Apple silicon, macOS 14 or later, and [Homebrew](https://brew.sh). Tell Claude Code:
+
+> Install Dito from github.com/felipewurch/dito
+
+Or do it yourself, in a folder you'll keep:
+
+```sh
+git clone https://github.com/felipewurch/dito.git && cd dito && ./install.sh
+```
+
+Then allow Microphone and Accessibility when Dito asks. Accessibility is only used to paste.
+
+## Update
+
+| What | How | Permissions |
+|---|---|---|
+| Whisper model | `./model.sh small`, then pick it in the gear menu | Stay |
+| Whisper engine | `brew upgrade whisper-cpp` | Stay |
+| Dito | `git pull --ff-only && ./install.sh` | Allow again if the app changed |
+
+Model names are listed [here](https://huggingface.co/ggerganov/whisper.cpp/tree/main). Names ending in `.en` only understand English.
+
+If the Accessibility switch looks on but pasting fails, run `tccutil reset Accessibility local.dito` and allow it again.
 
 ## Build and test
 
@@ -28,13 +57,6 @@ build/Dito.app/Contents/MacOS/Dito --shots /tmp/screens        # images of each 
 ```
 
 Neither mode uses the microphone. `--check` tries to reach example.com to confirm the block works.
-
-## Install
-
-Quit Dito (with no recording in progress) and copy `build/Dito.app` to `/Applications`.
-The signature is ad hoc: with each new version, macOS asks for Microphone and Accessibility again.
-If the Accessibility switch looks on but pasting fails, run
-`tccutil reset Accessibility local.dito` and allow it again.
 
 ## Code
 

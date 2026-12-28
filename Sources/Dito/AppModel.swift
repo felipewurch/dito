@@ -21,6 +21,10 @@ final class AppModel: ObservableObject {
     @Published var floating = UserDefaults.standard.object(forKey: "floating") as? Bool ?? false {
         didSet { UserDefaults.standard.set(floating, forKey: "floating") }
     }
+    @Published var models = Whisper.models()
+    @Published var speechModel = Whisper.current() ?? "" {
+        didSet { UserDefaults.standard.set(speechModel, forKey: "model") }
+    }
     @Published var openAtLogin = SMAppService.mainApp.status == .enabled
 
     let store: Store
@@ -217,6 +221,12 @@ final class AppModel: ObservableObject {
         do { try on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister() }
         catch { show(error.localizedDescription) }
         openAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    /// Called when the panel opens, so files added or removed meanwhile show up.
+    func refreshModels() {
+        models = Whisper.models()
+        if !models.contains(speechModel), let m = Whisper.current() { speechModel = m }
     }
 
     func openSettings(_ pane: String) {

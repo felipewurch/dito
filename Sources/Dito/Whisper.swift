@@ -9,8 +9,22 @@ final class Whisper: @unchecked Sendable {
     private var running: [Process] = []
     private let lock = NSLock()
 
-    static func model(_ name: String) -> String? {
-        Bundle.main.url(forResource: name, withExtension: "bin", subdirectory: "models")?.path
+    /// Models live outside the app: swapping one doesn't change Dito, so macOS keeps its permissions.
+    static let modelsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Dito/Models")
+
+    private static func files() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: modelsDir.path)) ?? []).filter { $0.hasSuffix(".bin") }.sorted()
+    }
+    private static func isVAD(_ name: String) -> Bool { name.contains("silero") }
+
+    /// Speech models available, such as "ggml-large-v3-turbo-q5_0.bin".
+    static func models() -> [String] { files().filter { !isVAD($0) } }
+
+    /// The chosen model, or the first one if it's gone.
+    static func current() -> String? {
+        let all = models()
+        return UserDefaults.standard.string(forKey: "model").flatMap { all.contains($0) ? $0 : nil } ?? all.first
     }
 
     static var binary: String? {
@@ -26,9 +40,10 @@ final class Whisper: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: wav.path) else {
             throw WhisperError(message: "The audio file no longer exists.")
         }
-        guard let model = Self.model("ggml-large-v3-turbo-q5_0"), let vad = Self.model("ggml-silero-v5.1.2") else {
-            throw WhisperError(message: "Models not found in the app. Run build.sh again.")
+        guard let speech = Self.current(), let detector = Self.files().first(where: Self.isVAD) else {
+            throw WhisperError(message: "No model found. Run ./install.sh in the Dito source folder.")
         }
+        let model = Self.modelsDir.appendingPathComponent(speech).path, vad = Self.modelsDir.appendingPathComponent(detector).path
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 cont.resume(with: Result { try self.run(bin, model, vad, wav, language, keep) })
