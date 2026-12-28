@@ -18,7 +18,7 @@ Turns speech into text on your own Mac. Dito is a simple, lightweight menu bar a
 
 ## Privacy
 
-Dito runs entirely on this Mac. At launch it asks macOS to block network access for itself and for everything it runs, including Whisper (`Offline.swift`). The kernel enforces the block, and Dito won't open if it can't be applied. Only setup uses the internet, to install `whisper-cpp` and download the models.
+Dito runs entirely on your Mac. At launch it asks macOS to block network access for itself and for everything it runs, including Whisper (`Offline.swift`). The kernel enforces the block, and Dito won't open if it can't be applied. Only setup uses the internet, to install `whisper-cpp` and download the models.
 
 Recordings and text are stored unencrypted in `~/Library/Application Support/Dito/Gravacoes`. Text you copy or paste goes through the system clipboard, where other apps can read it.
 
