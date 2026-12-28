@@ -27,6 +27,24 @@ final class Whisper: @unchecked Sendable {
         return UserDefaults.standard.string(forKey: "model").flatMap { all.contains($0) ? $0 : nil } ?? all.first
     }
 
+    /// Whisper's languages, in the order its models use.
+    private static let allLanguages = """
+        en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk \
+        te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo \
+        ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue
+        """.split(separator: " ").map(String.init)
+
+    /// Languages a model understands. The file's header has the vocabulary size, which tells how many
+    /// (the same calculation whisper.cpp does), so new models need no change here.
+    static func languages(_ model: String, in dir: URL = modelsDir) -> [String] {
+        guard let file = try? FileHandle(forReadingFrom: dir.appendingPathComponent(model)) else { return [] }
+        defer { try? file.close() }
+        guard let header = try? file.read(upToCount: 8), header.count == 8 else { return [] }
+        let vocabulary = header.suffix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
+        let count = vocabulary >= 51865 ? vocabulary - 51766 : 1
+        return Array(allLanguages.prefix(count))
+    }
+
     static var binary: String? {
         ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }

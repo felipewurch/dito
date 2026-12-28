@@ -189,13 +189,15 @@ struct PanelView: View {
         HStack(spacing: 4) {
             Menu {
                 Picker("Spoken language", selection: $model.language) {
-                    Text("Detect language").tag("auto")
-                    Text("Portuguese").tag("pt")
-                    Text("English").tag("en")
+                    let sorted = model.sortedLanguages
+                    Text(AppModel.languageName("auto")).tag("auto")
+                    ForEach(sorted.mine, id: \.self) { Text(AppModel.languageName($0)).tag($0) }
+                    Divider()
+                    ForEach(sorted.others, id: \.self) { Text(AppModel.languageName($0)).tag($0) }
                 }
                 .pickerStyle(.inline)
             } label: {
-                Label(["pt": "Portuguese", "en": "English"][model.language] ?? "Detect language", systemImage: "globe")
+                Label(AppModel.languageName(model.language), systemImage: "globe")
                     .labelStyle(.titleAndIcon)
             }
             .accessibilityLabel("Spoken language")

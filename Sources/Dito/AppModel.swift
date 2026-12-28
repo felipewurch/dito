@@ -23,8 +23,12 @@ final class AppModel: ObservableObject {
     }
     @Published var models = Whisper.models()
     @Published var speechModel = Whisper.current() ?? "" {
-        didSet { UserDefaults.standard.set(speechModel, forKey: "model") }
+        didSet {
+            UserDefaults.standard.set(speechModel, forKey: "model")
+            refreshLanguages()
+        }
     }
+    @Published var languages: [String] = []
     @Published var openAtLogin = SMAppService.mainApp.status == .enabled
 
     let store: Store
@@ -42,6 +46,7 @@ final class AppModel: ObservableObject {
     init(store: Store) {
         self.store = store
         recordings = store.load()
+        refreshLanguages()
     }
 
     var pending: [Recording] { recordings.filter { $0.status == .pending || $0.status == .failed } }
@@ -227,6 +232,26 @@ final class AppModel: ObservableObject {
     func refreshModels() {
         models = Whisper.models()
         if !models.contains(speechModel), let m = Whisper.current() { speechModel = m }
+        else { refreshLanguages() }
+    }
+
+    /// Goes back to automatic if the model doesn't understand the chosen language.
+    private func refreshLanguages() {
+        languages = Whisper.languages(speechModel)
+        if language != "auto", !languages.isEmpty, !languages.contains(language) { language = "auto" }
+    }
+
+    static func languageName(_ code: String) -> String {
+        code == "auto" ? "Detect language" : Locale(identifier: "en").localizedString(forLanguageCode: code) ?? code
+    }
+
+    /// The languages set on this Mac come first, then the rest in alphabetical order.
+    var sortedLanguages: (mine: [String], others: [String]) {
+        let mac = Locale.preferredLanguages.compactMap { Locale(identifier: $0).language.languageCode?.identifier }
+        var mine: [String] = []
+        for code in mac where languages.contains(code) && !mine.contains(code) { mine.append(code) }
+        let others = languages.filter { !mine.contains($0) }.sorted { Self.languageName($0) < Self.languageName($1) }
+        return (mine, others)
     }
 
     func openSettings(_ pane: String) {

@@ -99,6 +99,12 @@ enum Dev {
             let downloaded = await Offline.downloads("https://example.com")
             expect(!downloaded, "network: downloads are blocked")
             let store = try Store(dir: URL(fileURLWithPath: out).appendingPathComponent("store-\(UUID().uuidString)"))
+            for (vocabulary, count, last) in [(51864, 1, "en"), (51865, 99, "su"), (51866, 100, "yue")] {
+                let header = [0x67676d6c, UInt32(vocabulary)].flatMap { v in (0..<4).map { UInt8(v >> ($0 * 8) & 0xff) } }
+                try Data(header).write(to: store.dir.appendingPathComponent("model.bin"))
+                let found = Whisper.languages("model.bin", in: store.dir)
+                expect(found.count == count && found.last == last, "model with \(count) language(s) recognized")
+            }
             let now = Date()
             for (id, kind, status) in [("1", Kind.later, Status.pending), ("2", .transcribe, .recording), ("3", .dictation, .transcribing)] {
                 try FileManager.default.copyItem(atPath: wav, toPath: store.url(id, "wav").path)
