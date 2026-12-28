@@ -4,12 +4,12 @@ import SwiftUI
 
 enum Brand {
     static let coral = dynamic(light: (0.86, 0.24, 0.22), dark: (1.0, 0.42, 0.38))
+    static let safe = dynamic(light: (0.08, 0.50, 0.27), dark: (0.36, 0.83, 0.53))
     static let heroTop = Color(red: 0.91, green: 0.27, blue: 0.22)
     static let heroBottom = Color(red: 0.76, green: 0.10, blue: 0.27)
     /// Recording and progress, on dark backgrounds and in the menu bar.
     static let glow = Color(nsColor: signal)
     static let signal = NSColor(srgbRed: 1, green: 0.36, blue: 0.32, alpha: 1)
-    static let night = Color(red: 0.085, green: 0.10, blue: 0.15)
     static let hero = LinearGradient(colors: [heroTop, heroBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
 
     private static func dynamic(light: (Double, Double, Double), dark: (Double, Double, Double)) -> Color {
@@ -26,26 +26,6 @@ struct Press: ButtonStyle {
     func makeBody(configuration c: Configuration) -> some View {
         c.label.scaleEffect(c.isPressed && !still ? 0.97 : 1).opacity(c.isPressed ? 0.85 : 1)
             .animation(.easeOut(duration: 0.12), value: c.isPressed)
-    }
-}
-
-struct Meter: View {
-    let levels: ArraySlice<Float>
-    var height: CGFloat = 24
-    var width: CGFloat = 3
-    var color: Color = Brand.coral
-
-    var body: some View {
-        HStack(spacing: width) {
-            ForEach(Array(levels.enumerated()), id: \.offset) { i, v in
-                Capsule().fill(color)
-                    .frame(width: width, height: width + CGFloat(v) * (height - width))
-                    .opacity(0.3 + 0.7 * Double(i + 1) / Double(levels.count))
-            }
-        }
-        .frame(height: height)
-        .animation(.linear(duration: 0.06), value: levels)
-        .accessibilityHidden(true)
     }
 }
 
@@ -86,17 +66,36 @@ struct IconButton: View {
 struct PanelView: View {
     @ObservedObject var model: AppModel
     @State private var open: String?
+    @State private var settings: Bool
+    @State private var showAll = false
     @State private var listHeight: CGFloat = 330
 
-    init(model: AppModel, open: String? = nil) {
+    init(model: AppModel, open: String? = nil, settings: Bool = false) {
         self.model = model
         _open = State(initialValue: open)
+        _settings = State(initialValue: settings)
     }
 
+    private var compact: Bool { model.options.panel == .compact }
+
     var body: some View {
+        ZStack(alignment: .top) {
+            if settings {
+                SettingsView(model: model) { withAnimation(.snappy(duration: 0.25)) { settings = false } }
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else {
+                main.transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+        .frame(width: compact && !settings ? 320 : 368)
+        .clipped()
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.85)) // keeps text readable over any window
+    }
+
+    private var main: some View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
-                if let r = model.active { RecordingCard(model: model, r: r) } else { actions }
+                if model.active != nil { RecordingCard(model: model, compact: compact) } else if compact { quickActions } else { actions }
                 if !model.canPaste { permission }
                 if model.hotkeyProblem {
                     Text("Another app already uses one of the shortcuts. The buttons still work.")
@@ -104,11 +103,10 @@ struct PanelView: View {
                 }
             }
             .padding(12)
-            if model.recordings.isEmpty { empty } else { history }
+            if model.recordings.isEmpty { empty } else if compact && !showAll { latest } else { history }
             Divider().opacity(0.6)
             footer
         }
-        .frame(width: 368)
     }
 
     private var actions: some View {
@@ -119,6 +117,41 @@ struct PanelView: View {
                 Tile(title: "Record and save", keys: "⌃⌥G", icon: "tray.and.arrow.down") { model.toggle(.later) }
             }
         }
+    }
+
+    private var quickActions: some View {
+        HStack(spacing: 8) {
+            Button { model.toggle(.transcribe) } label: {
+                Label(Action.transcribe.name, systemImage: Action.transcribe.icon).fontWeight(.semibold).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).frame(height: 44).background(Brand.hero, in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(Press()).help(tip(.transcribe))
+            small(.paste) { model.toggle(.dictation) }
+            small(.save) { model.toggle(.later) }
+        }
+    }
+
+    private func tip(_ a: Action) -> String { "\(a.what)  \(a.keys(model.options))" }
+
+    private func small(_ a: Action, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            VStack(spacing: 2) {
+                Image(systemName: a.icon).font(.system(size: 13, weight: .medium)).foregroundStyle(Brand.coral).frame(height: 17)
+                Text(a.name).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+            }
+            .frame(width: 58, height: 44).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(Press()).help(tip(a)).accessibilityLabel(a.name).accessibilityHint(a.what)
+    }
+
+    /// Compact panel: the last three, one line each.
+    private var latest: some View {
+        VStack(spacing: 1) {
+            ForEach(model.recordings.prefix(3)) { r in
+                Row(model: model, r: r, open: open == r.id, compact: true) { open = open == r.id ? nil : r.id }
+            }
+        }
+        .padding(.horizontal, 8).padding(.bottom, 8)
     }
 
     private var permission: some View {
@@ -190,43 +223,19 @@ struct PanelView: View {
 
     private var footer: some View {
         HStack(spacing: 4) {
-            Menu {
-                Picker("Spoken language", selection: $model.language) {
-                    let sorted = model.sortedLanguages
-                    Text(AppModel.languageName("auto")).tag("auto")
-                    ForEach(sorted.mine, id: \.self) { Text(AppModel.languageName($0)).tag($0) }
-                    Divider()
-                    ForEach(sorted.others, id: \.self) { Text(AppModel.languageName($0)).tag($0) }
+            if !compact {
+                LanguageMenu(model: model) {
+                    Label(AppModel.languageName(model.language), systemImage: "globe").labelStyle(.titleAndIcon)
                 }
-                .pickerStyle(.inline)
-            } label: {
-                Label(AppModel.languageName(model.language), systemImage: "globe")
-                    .labelStyle(.titleAndIcon)
+                .menuStyle(.borderlessButton).fixedSize().opacity(0.7)
+            } else if model.recordings.count > 3 {
+                Button(showAll ? "Show less" : "Show all") { showAll.toggle() }.buttonStyle(.plain).foregroundStyle(.secondary)
             }
-            .accessibilityLabel("Spoken language")
             Spacer()
-            Menu {
-                Toggle("Keep button below the notch", isOn: $model.floating)
-                Toggle("Open at login", isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
-                Divider()
-                Picker("Model", selection: $model.speechModel) {
-                    ForEach(model.models, id: \.self) { m in
-                        Text(m.replacingOccurrences(of: "ggml-", with: "").replacingOccurrences(of: ".bin", with: "")).tag(m)
-                    }
-                }
-                Button("Open models folder") { NSWorkspace.shared.open(Whisper.modelsDir) }
-                Button("Open recordings folder") { NSWorkspace.shared.open(model.store.dir) }
-                Text("Internet access: blocked")
-                Button("Paste permission…") { model.openSettings("Privacy_Accessibility") }
-                Divider()
-                Button("Quit Dito") { NSApp.terminate(nil) }
-            } label: { Image(systemName: "gearshape") }
-            .menuIndicator(.hidden)
-            .accessibilityLabel("Settings")
+            IconButton(icon: "gearshape", label: "Settings") { withAnimation(.snappy(duration: 0.25)) { settings = true } }
         }
-        .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
-        .font(.callout).opacity(0.7)
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .font(.callout)
+        .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 5)
     }
 }
 
@@ -236,17 +245,17 @@ struct HeroButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: "mic.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(Brand.heroBottom)
-                    .frame(width: 40, height: 40).background(.white, in: Circle())
+                Image(systemName: "mic.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(Brand.heroBottom)
+                    .frame(width: 34, height: 34).background(.white, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Record and transcribe").font(.system(size: 15, weight: .semibold))
-                    Text("Text appears here when done").font(.callout)
+                    Text("Record and transcribe").font(.system(size: 14, weight: .semibold))
+                    Text("Text appears here when done").font(.caption).opacity(0.85)
                 }
                 Spacer(minLength: 0)
                 Keys(keys: "⌃⌥R", onColor: true)
             }
             .foregroundStyle(.white)
-            .padding(14)
+            .padding(11)
             .background(Brand.hero, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).fill(.white.opacity(hover ? 0.08 : 0)))
             .contentShape(Rectangle())
@@ -261,15 +270,15 @@ struct Tile: View {
     @State private var hover = false
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Image(systemName: icon).font(.system(size: 15, weight: .medium)).foregroundStyle(Brand.coral).frame(height: 18)
-                    Spacer()
-                    Keys(keys: keys)
+            HStack(spacing: 9) {
+                Image(systemName: icon).font(.system(size: 15, weight: .medium)).foregroundStyle(Brand.coral).frame(width: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).fontWeight(.medium).lineLimit(1)
+                    Text(keys).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
-                Text(title).fontWeight(.medium).lineLimit(1)
+                Spacer(minLength: 0)
             }
-            .padding(12)
+            .padding(.horizontal, 11).padding(.vertical, 9)
             .background(Color.primary.opacity(hover ? 0.09 : 0.05), in: RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle())
         }
@@ -279,37 +288,50 @@ struct Tile: View {
 
 struct RecordingCard: View {
     @ObservedObject var model: AppModel
-    let r: Recording
+    var compact = false
 
     private var stopLabel: String {
-        switch r.kind {
-        case .transcribe: return "Stop and transcribe"
+        switch model.active?.kind {
         case .later: return "Stop and save"
         case .dictation: return "Stop and paste"
+        default: return "Stop and transcribe"
         }
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            Text(clock(model.elapsed)).font(.system(size: 34, weight: .medium, design: .rounded).monospacedDigit())
-            Meter(levels: model.levels[...], height: 44, color: Color(red: 1, green: 0.45, blue: 0.40))
-            HStack(spacing: 8) {
-                Button { model.cancel() } label: {
-                    Text("Discard").padding(.horizontal, 14).frame(height: 34)
-                        .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+        Group {
+            if compact {
+                HStack(spacing: 10) {
+                    RoundButton(icon: "xmark", label: "Discard") { model.cancel() }
+                    FillBars(levels: Array(model.levels.suffix(28)), fill: 1).frame(maxWidth: .infinity)
+                    Text(clock(model.elapsed)).fontWeight(.medium).monospacedDigit()
+                    RoundButton(icon: model.active?.kind == .dictation ? "checkmark" : "stop.fill", label: stopLabel, main: true) { model.stop() }
                 }
-                Button { model.stop() } label: {
-                    Label(stopLabel, systemImage: "stop.fill").fontWeight(.semibold)
-                        .frame(maxWidth: .infinity).frame(height: 34)
-                        .background(Brand.hero, in: RoundedRectangle(cornerRadius: 9))
+                .padding(9)
+            } else {
+                VStack(spacing: 14) {
+                    Text(clock(model.elapsed)).font(.system(size: 32, weight: .medium, design: .rounded).monospacedDigit())
+                    FillBars(levels: model.levels, fill: 1, height: 40)
+                    HStack(spacing: 8) {
+                        Button { model.cancel() } label: {
+                            Text("Discard").padding(.horizontal, 14).frame(height: 34)
+                                .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 9))
+                        }
+                        Button { model.stop() } label: {
+                            Label(stopLabel, systemImage: "stop.fill").fontWeight(.semibold)
+                                .frame(maxWidth: .infinity).frame(height: 34)
+                                .background(Brand.hero, in: RoundedRectangle(cornerRadius: 9))
+                        }
+                    }
+                    .buttonStyle(Press())
                 }
+                .padding(14).padding(.top, 2)
             }
-            .buttonStyle(Press())
         }
+        .animation(.linear(duration: 0.08), value: model.levels)
         .foregroundStyle(.white)
-        .padding(14).padding(.top, 2)
-        .background(Brand.night, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.08)))
+        .background(.black, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.1)))
     }
 }
 
@@ -317,6 +339,7 @@ struct Row: View {
     @ObservedObject var model: AppModel
     let r: Recording
     let open: Bool
+    var compact = false
     let tap: () -> Void
     @State private var hover = false
     @State private var copied = false
@@ -325,10 +348,13 @@ struct Row: View {
         switch r.status {
         case .done: return r.text.isEmpty ? "No speech detected" : r.text.replacingOccurrences(of: "\n", with: " ")
         case .failed: return "Couldn't transcribe"
-        case .transcribing: return "Transcribing…"
+        case .transcribing: return percent == nil ? "Waiting…" : "Transcribing…"
         default: return "Saved audio"
         }
     }
+
+    /// Only the one being transcribed; the others wait in the queue.
+    private var percent: Int? { r.status == .transcribing && model.shownID == r.id ? Int(model.progress * 100) : nil }
 
     private var hasText: Bool { r.status == .done && !r.text.isEmpty }
 
@@ -342,7 +368,7 @@ struct Row: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: open && hasText ? 4 : 10) {
-            HStack(alignment: .top, spacing: 6) {
+            HStack(alignment: compact && !open ? .center : .top, spacing: 6) {
                 Button(action: tap) {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: r.status == .failed ? "exclamationmark.triangle" : icon)
@@ -350,12 +376,14 @@ struct Row: View {
                             .frame(width: 18, height: 18)
                         VStack(alignment: .leading, spacing: 3) {
                             if !(open && hasText) {
-                                Text(title).lineLimit(2).multilineTextAlignment(.leading)
+                                Text(title).lineLimit(compact ? 1 : 2).multilineTextAlignment(.leading)
                                     .foregroundStyle(hasText ? .primary : .secondary)
                             }
-                            Text("\(r.createdAt.formatted(.dateTime.hour().minute()))  ·  \(clock(r.duration))")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                .frame(minHeight: open && hasText ? 18 : 0)
+                            if !compact || open {
+                                Text("\(r.createdAt.formatted(.dateTime.hour().minute()))  ·  \(clock(r.duration))")
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    .frame(minHeight: open && hasText ? 18 : 0)
+                            }
                         }
                         Spacer(minLength: 0)
                     }
@@ -367,14 +395,18 @@ struct Row: View {
             }
             if open { details }
         }
-        .padding(10)
+        .padding(.horizontal, 10).padding(.vertical, compact ? 4 : 10)
         .background(Color.primary.opacity(open ? 0.06 : hover ? 0.04 : 0), in: RoundedRectangle(cornerRadius: 11))
         .onHover { hover = $0 }
     }
 
     @ViewBuilder private var trailing: some View {
         if r.status == .transcribing {
-            ProgressView().controlSize(.small).frame(width: 26, height: 26)
+            if let percent {
+                Text("\(percent)%").font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(Brand.coral).frame(height: 26)
+            } else {
+                Image(systemName: "clock").font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 26, height: 26)
+            }
         } else if r.status == .done, !r.text.isEmpty {
             IconButton(icon: copied ? "checkmark" : "doc.on.doc", label: "Copy text") {
                 Paster.copy(r.text)
@@ -416,6 +448,7 @@ struct Row: View {
 struct FillBars: View {
     let levels: [Float]
     let fill: Double
+    var height: CGFloat = 22
 
     var body: some View {
         bars(.white.opacity(0.25))
@@ -426,17 +459,19 @@ struct FillBars: View {
     private func bars(_ color: Color) -> some View {
         HStack(spacing: 2.5) {
             ForEach(Array(levels.enumerated()), id: \.offset) { _, v in
-                Capsule().fill(color).frame(width: 2.5, height: 3 + CGFloat(v) * 19)
+                Capsule().fill(color).frame(width: 2.5, height: 3 + CGFloat(v) * (height - 3))
             }
         }
-        .frame(height: 22)
+        .frame(height: height)
     }
 }
 
 /// Drawn as a single path: the built-in shape is drawn in pieces that come apart while moving.
 struct NotchShape: Shape {
+    var corner: CGFloat = 19
+
     func path(in rect: CGRect) -> Path {
-        let r: CGFloat = 19, pull: CGFloat = 5 // a softer corner than a plain arc, like the notch's
+        let r = corner, pull = corner * 0.26 // a softer corner than a plain arc, like the notch's
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
@@ -454,20 +489,41 @@ struct NotchView: View {
     @ObservedObject var state: NotchState
     @Environment(\.accessibilityReduceMotion) private var still
 
-    /// 42 for the tab and 16 below it for the spring.
-    static func size(_ notch: CGSize) -> CGSize { CGSize(width: notch.width, height: notch.height + 58) }
+    static let actionsDepth: CGFloat = 54
+    /// Below the notch: the tallest tab, and some room for the spring.
+    private static let room: CGFloat = 126
 
-    private var tab: Tab? { state.open ? model.tab : nil }
-    private var depth: CGFloat { tab == .button ? 30 : tab != nil || still ? 42 : 0 }
+    /// The action under the pointer, explained in an extra line.
+    @State private var about: Action?
+    private let fixed: Tab?
+
+    init(model: AppModel, state: NotchState, about: Action? = nil, tab: Tab? = nil) {
+        (self.model, self.state, fixed) = (model, state, tab)
+        _about = State(initialValue: about)
+    }
+
+    static func size(_ notch: CGSize) -> CGSize { CGSize(width: notch.width, height: notch.height + room) }
+
+    private var tab: Tab? { fixed ?? (state.open ? model.tab : nil) }
+    /// With the panel open below, there's no room for it.
+    private var explained: Action? { tab == .actions && !model.panelAtNotch ? about : nil }
+    private var detail: Options.Detail { model.options.tab }
+    private var tall: CGFloat {
+        if tab == .result { return 60 + 15 * CGFloat(resultLines) }
+        if tab == .actions { return Self.actionsDepth + (explained == nil ? 0 : 20) }
+        return tab == .button ? 30 : detail == .minimal && (tab == .recording || tab == .processing) ? 34 : 42
+    }
+    private var depth: CGFloat { tab != nil || still ? tall : 0 }
 
     var body: some View {
         NotchShape().fill(.black)
-            .overlay(alignment: .bottom) { content.frame(width: state.notch.width, height: tab == .button ? 30 : 42) }
+            .overlay(alignment: .bottom) { content.frame(width: state.notch.width, height: tall) }
             .frame(width: state.notch.width, height: Self.size(state.notch).height)
             .geometryGroup() // the content moves with the tab, even while it fades
-            .offset(y: depth - 58) // slides without changing size, so the edges stay clean
+            .offset(y: depth - Self.room) // slides without changing size, so the edges stay clean
             .opacity(still && tab == nil ? 0 : 1)
             .animation(still ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.72), value: tab)
+            .animation(.easeOut(duration: 0.18), value: explained)
             .environment(\.colorScheme, .dark)
     }
 
@@ -475,26 +531,49 @@ struct NotchView: View {
         ZStack {
             switch tab {
             case .recording, .processing:
-                let recording = tab == .recording
+                let recording = tab == .recording, buttons = recording && detail != .minimal
                 HStack(spacing: 0) {
-                    if recording {
-                        circle("xmark", "Discard", AnyShapeStyle(.white.opacity(0.16))) { model.cancel() }.transition(.scale.combined(with: .opacity))
+                    if buttons {
+                        RoundButton(icon: "xmark", label: "Discard") { model.cancel() }.transition(.scale.combined(with: .opacity))
                         Spacer(minLength: 0)
                     }
-                    FillBars(levels: recording ? Array(model.levels.suffix(AppModel.voiceCount)) : model.voice, fill: recording ? 1 : model.progress)
+                    FillBars(levels: recording ? Array(model.levels.suffix(barCount)) : model.voice, fill: recording ? 1 : model.progress)
                         .animation(.linear(duration: 0.08), value: model.levels)
                         .animation(.easeOut(duration: 0.2), value: model.progress)
-                    Spacer(minLength: 0)
-                    if recording {
-                        circle(model.active?.kind == .dictation ? "checkmark" : "stop.fill", "Stop", AnyShapeStyle(Brand.hero)) { model.stop() }
+                    if detail != .minimal { Spacer(minLength: 0) }
+                    if recording, detail == .detailed {
+                        Text(clock(model.elapsed)).font(Self.digits).fixedSize()
+                        Spacer(minLength: 0)
+                    }
+                    if buttons {
+                        RoundButton(icon: model.active?.kind == .dictation ? "checkmark" : "stop.fill", label: "Stop", main: true) { model.stop() }
                             .transition(.scale.combined(with: .opacity))
-                    } else {
-                        Text("\(Int(model.progress * 100))%").font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                    } else if detail != .minimal {
+                        Text("\(Int(model.progress * 100))%").font(Self.digits)
                             .transition(.opacity).accessibilityLabel("Transcribing, \(Int(model.progress * 100)) percent")
                     }
                 }
-                .padding(.leading, recording ? 9 : 18).padding(.trailing, recording ? 9 : 18)
+                .padding(.horizontal, buttons ? 9 : 18)
+                .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                .onTapGesture { if recording, detail == .minimal { model.stop() } }
+                .help(recording && detail == .minimal ? "Click to stop" : "")
                 .transition(.opacity)
+            case .actions:
+                VStack(spacing: 3) {
+                    HStack(spacing: 0) {
+                        ForEach(Action.all) { a in
+                            NotchAction(action: a, on: a == .open && model.panelAtNotch) { if $0 { about = a } } run: { run(a) }
+                        }
+                    }
+                    if let a = explained {
+                        Text("\(a.what)  \(Text(a.keys(model.options)).foregroundStyle(.white.opacity(0.55)))")
+                            .font(.system(size: 10.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
+                            .frame(height: 16).padding(.horizontal, 8).transition(.opacity)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .onHover { if !$0 { about = nil } }
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
             case .message:
                 HStack(spacing: 7) {
                     Image(systemName: model.messageIcon).foregroundStyle(Brand.glow)
@@ -502,6 +581,24 @@ struct NotchView: View {
                 }
                 .font(.system(size: 12, weight: .medium)).padding(.horizontal, 14)
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            case .result:
+                VStack(alignment: .leading, spacing: 9) {
+                    Button { model.dismissResult(); model.openFromNotch() } label: {
+                        Text(resultText).font(.system(size: 12, weight: .medium)).lineLimit(3).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(Press()).help("Open in Dito")
+                    HStack(spacing: 7) {
+                        RoundButton(icon: "xmark", label: "Close") { model.dismissResult() }
+                        Button { model.copyResult() } label: {
+                            Label("Copy", systemImage: "doc.on.doc").font(.system(size: 12, weight: .semibold))
+                                .frame(maxWidth: .infinity).frame(height: 26).background(Brand.hero, in: Capsule()).contentShape(Capsule())
+                        }
+                        .buttonStyle(Press())
+                    }
+                }
+                .padding(.horizontal, 14).padding(.top, 6)
+                .transition(.opacity)
             case .button:
                 Button { model.toggle(.dictation) } label: {
                     Image(systemName: "mic.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Brand.glow)
@@ -515,10 +612,102 @@ struct NotchView: View {
         .foregroundStyle(.white)
     }
 
-    private func circle(_ icon: String, _ label: String, _ fill: AnyShapeStyle, _ action: @escaping () -> Void) -> some View {
+    /// How many lines the text takes, up to three.
+    private var resultLines: Int {
+        let box = (resultText as NSString).boundingRect(with: NSSize(width: state.notch.width - 30, height: 1000), options: .usesLineFragmentOrigin,
+                                                        attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
+        return min(3, max(1, Int((box.height / 15).rounded())))
+    }
+
+    private var resultText: String { (model.result?.text ?? "").prefix(300).replacingOccurrences(of: "\n", with: " ") }
+
+    private static let digits = Font.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit()
+
+    private var barCount: Int { detail == .detailed ? 17 : AppModel.voiceCount }
+
+    private func run(_ action: Action) {
+        switch action {
+        case .paste: model.toggle(.dictation)
+        case .transcribe: model.toggle(.transcribe)
+        case .save: model.toggle(.later)
+        case .open: model.openFromNotch()
+        }
+    }
+}
+
+/// The same short names and icons in the notch and in the compact panel.
+enum Action: Identifiable {
+    case paste, transcribe, save, open
+    static let all: [Action] = [.paste, .transcribe, .save, .open]
+    var id: Self { self }
+
+    var name: String {
+        switch self {
+        case .paste: return "Paste"
+        case .transcribe: return "Transcribe"
+        case .save: return "Save"
+        case .open: return "Open"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .paste: return "text.cursor"
+        case .transcribe: return "mic.fill"
+        case .save: return "tray.and.arrow.down"
+        case .open: return "list.bullet"
+        }
+    }
+
+    var what: String {
+        switch self {
+        case .paste: return "Speak, and it pastes the text"
+        case .transcribe: return "Speak, and it adds to the list"
+        case .save: return "Record, transcribe later"
+        case .open: return "Recordings and settings"
+        }
+    }
+
+    func keys(_ options: Options) -> String {
+        switch self {
+        case .paste: return "⌃⌥D"
+        case .transcribe: return "⌃⌥R"
+        case .save: return "⌃⌥G"
+        case .open: return options.shortcut ? "⌃⌥O" : ""
+        }
+    }
+}
+
+struct NotchAction: View {
+    let action: Action, on: Bool
+    let pointed: (Bool) -> Void
+    let run: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: run) {
+            VStack(spacing: 3) {
+                Image(systemName: action.icon).font(.system(size: 13, weight: .semibold)).frame(height: 16)
+                Text(action.name).font(.system(size: 9.5, weight: .medium)).fixedSize()
+            }
+            .foregroundStyle(hover || on ? AnyShapeStyle(Brand.glow) : AnyShapeStyle(.white.opacity(0.85)))
+            .frame(maxWidth: .infinity).frame(height: 42)
+            .background(.white.opacity(hover || on ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(Press()).onHover { hover = $0; pointed($0) }
+        .accessibilityLabel(action.name).accessibilityHint(action.what)
+    }
+}
+
+struct RoundButton: View {
+    let icon: String, label: String
+    var main = false
+    let action: () -> Void
+    var body: some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 11, weight: .bold))
-                .frame(width: 26, height: 26).background(fill, in: Circle()).contentShape(Circle())
+            Image(systemName: icon).font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 26, height: 26)
+                .background(main ? AnyShapeStyle(Brand.hero) : AnyShapeStyle(.white.opacity(0.16)), in: Circle()).contentShape(Circle())
         }
         .buttonStyle(Press()).help(label).accessibilityLabel(label)
     }

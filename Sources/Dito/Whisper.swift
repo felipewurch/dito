@@ -12,6 +12,7 @@ final class Whisper: @unchecked Sendable {
     /// Models live outside the app: swapping one doesn't change Dito, so macOS keeps its permissions.
     static let modelsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Dito/Models")
+    static let toolsDir = modelsDir.deletingLastPathComponent().appendingPathComponent("Tools")
 
     private static func files() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: modelsDir.path)) ?? []).filter { $0.hasSuffix(".bin") }.sorted()
@@ -24,7 +25,7 @@ final class Whisper: @unchecked Sendable {
     /// The chosen model, or the first one if it's gone.
     static func current() -> String? {
         let all = models()
-        return UserDefaults.standard.string(forKey: "model").flatMap { all.contains($0) ? $0 : nil } ?? all.first
+        return prefs.string(forKey: "model").flatMap { all.contains($0) ? $0 : nil } ?? all.first
     }
 
     /// Whisper's languages, in the order its models use.
@@ -45,8 +46,9 @@ final class Whisper: @unchecked Sendable {
         return Array(allLanguages.prefix(count))
     }
 
+    /// The engine installed with Dito, or Homebrew's if someone removed it.
     static var binary: String? {
-        ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"]
+        [toolsDir.appendingPathComponent("whisper-cli").path, "/opt/homebrew/bin/whisper-cli"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
@@ -55,13 +57,13 @@ final class Whisper: @unchecked Sendable {
     func transcribe(_ wav: URL, language: String, keep: URL? = nil,
                     progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> String {
         guard let bin = Self.binary else {
-            throw WhisperError(message: "whisper-cli not found. Run: brew install whisper-cpp")
+            throw WhisperError(message: "The Whisper engine is missing. Install Dito again.")
         }
         guard FileManager.default.fileExists(atPath: wav.path) else {
             throw WhisperError(message: "The audio file no longer exists.")
         }
         guard let speech = Self.current(), let detector = Self.files().first(where: Self.isVAD) else {
-            throw WhisperError(message: "No model found. Run ./install.sh in the Dito source folder.")
+            throw WhisperError(message: "No Whisper model found. Install Dito again.")
         }
         let model = Self.modelsDir.appendingPathComponent(speech).path, vad = Self.modelsDir.appendingPathComponent(detector).path
         return try await withCheckedThrowingContinuation { cont in

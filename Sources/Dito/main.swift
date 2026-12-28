@@ -4,28 +4,36 @@ import Combine
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var model: AppModel!
     private let hotkeys = HotKeys()
-    private let popover = NSPopover()
-    private var item: NSStatusItem!
+    let popover = NSPopover()
+    private(set) var item: NSStatusItem!
     private var widget: FloatingPanel!
     private var icon: StatusIcon!
+    private var applied: Options?
+    private var closedAt = 0.0
+    private var moving = false
+    private var shortcutsOK = true
     private var bag = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ n: Notification) {
         do {
             try Offline.lock()
-            model = AppModel(store: try Store())
+            start(AppModel(store: try Store()))
         } catch {
             NSAlert(error: error).runModal()
             NSApp.terminate(nil)
-            return
         }
+    }
+
+    func start(_ model: AppModel) {
+        self.model = model
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
-        item.button?.action = #selector(togglePopover)
+        item.button?.action = #selector(clickedIcon)
         popover.behavior = .transient
+        popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: PanelView(model: model))
         (popover.contentViewController as? NSHostingController<PanelView>)?.sizingOptions = .preferredContentSize
         model.closePopover = { [weak self] in self?.popover.performClose(nil) }
@@ -40,21 +48,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let ok = [hotkeys.add(kVK_ANSI_D) { [weak self] in self?.model.toggle(.dictation) },
                   hotkeys.add(kVK_ANSI_R) { [weak self] in self?.model.toggle(.transcribe) },
                   hotkeys.add(kVK_ANSI_G) { [weak self] in self?.model.toggle(.later) }]
-        model.hotkeyProblem = ok.contains(false)
+        shortcutsOK = !ok.contains(false)
+        model.hotkeyProblem = !shortcutsOK
+        model.openFromNotch = { [weak self] in self?.togglePanel(atNotch: true) }
 
         widget = FloatingPanel(model: model)
         if let button = item.button { icon = StatusIcon(button: button, model: model) }
         // objectWillChange fires before the change; receive(on:) reads the updated state.
-        model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.icon?.refresh() }.store(in: &bag)
+        model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.refresh() }.store(in: &bag)
+        refresh()
+        if !model.options.inBar { model.show("Dito is ready", icon: "checkmark.circle.fill") }
     }
 
-    @objc private func togglePopover() {
-        guard let b = item.button else { return }
+    private func refresh() {
+        icon?.refresh()
+        let options = model.options
+        guard options != applied else { return }
+        let before = applied
+        applied = options
+        item.isVisible = options.inBar
+        if options.shortcut != (before?.shortcut ?? false) {
+            if options.shortcut {
+                let ok = hotkeys.add(kVK_ANSI_O) { [weak self] in self?.togglePanel() }
+                model.hotkeyProblem = !shortcutsOK || !ok
+            } else {
+                hotkeys.remove(kVK_ANSI_O)
+                model.hotkeyProblem = !shortcutsOK
+            }
+        }
+        // The open panel moves if the place it points to is gone.
+        if popover.isShown, model.panelAtNotch ? !options.inNotch : !options.inBar {
+            moving = true
+            popover.close()
+        }
+    }
+
+    @objc private func clickedIcon() { togglePanel(atNotch: false) }
+
+    /// Opening Dito again, from Finder or Spotlight, always shows the panel.
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !popover.isShown { togglePanel() }
+        return false
+    }
+
+    private func togglePanel(atNotch: Bool? = nil) {
         if popover.isShown { popover.performClose(nil); return }
+        // The click that closed the panel shouldn't open it again.
+        guard CACurrentMediaTime() - closedAt > 0.3 else { return }
         model.canPaste = Paster.allowed
         model.refreshModels()
-        NSApp.activate(ignoringOtherApps: true)
-        popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        model.dismissResult()
+        if atNotch ?? !model.options.inBar {
+            let wait = model.tab == nil
+            model.panelAtNotch = true
+            Task {
+                if wait { try? await Task.sleep(for: .seconds(0.35)) } // the tab comes out first
+                guard let view = widget.panel.contentView, widget.panel.isVisible else { model.panelAtNotch = false; return }
+                NSApp.activate(ignoringOtherApps: true)
+                popover.show(relativeTo: widget.anchor, of: view, preferredEdge: view.isFlipped ? .maxY : .minY)
+            }
+        } else if let b = item.button {
+            NSApp.activate(ignoringOtherApps: true)
+            popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        }
+    }
+
+    func popoverWillShow(_ n: Notification) { model.panelOpen = true }
+
+    func popoverDidClose(_ n: Notification) {
+        model.panelOpen = false
+        closedAt = CACurrentMediaTime()
+        model.panelAtNotch = false
+        guard moving else { return }
+        moving = false
+        Task {
+            try? await Task.sleep(for: .seconds(0.35)) // the menu bar icon takes a moment to come back
+            togglePanel()
+        }
     }
 
     func applicationWillTerminate(_ n: Notification) { model?.shutdown() }
@@ -68,6 +138,25 @@ enum Dev {
             try Offline.lock()
             print(try await Whisper().transcribe(URL(fileURLWithPath: path), language: "auto"))
             return 0
+        } catch { print("ERROR: \(error.localizedDescription)"); return 1 }
+    }
+
+    /// Gets a model the way the settings do: Dito offline, the downloader on its own.
+    static func get(_ name: String) async -> Int32 {
+        do {
+            try Offline.lock()
+            guard await !Offline.downloads("https://huggingface.co/robots.txt") else { print("ERROR: Dito isn't offline"); return 1 }
+            let m = AppModel(store: try Store(dir: FileManager.default.temporaryDirectory.appendingPathComponent("get-\(UUID().uuidString)")))
+            m.getModel(name)
+            var last = -1
+            let stop = ProcessInfo.processInfo.environment["DITO_STOP_AT"].flatMap(Double.init) ?? 2 // tests stopping halfway
+            while let d = m.download {
+                if case let now = Int(d.fraction * 100), now != last { print(d.state, d.name, "\(now)%"); last = now }
+                if d.fraction >= stop { m.cancelDownload(); break }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            print(m.downloadNote ?? "", "| in use:", m.speechModel)
+            return m.download == nil && m.message == "Model ready" ? 0 : 1
         } catch { print("ERROR: \(error.localizedDescription)"); return 1 }
     }
 
@@ -91,6 +180,10 @@ enum Dev {
                 let found = Whisper.languages("model.bin", in: store.dir)
                 expect(found.count == count && found.last == last, "model with \(count) language(s) recognized")
             }
+            let answer = Download("downloading\t42\tsmall-q5_1\t190085487\t\n")
+            expect(answer?.state == .downloading && answer?.name == "small-q5_1" && answer?.bytes == 190085487, "understands the downloader")
+            expect(Download("downloading\t42") == nil && Download("") == nil, "ignores an incomplete answer")
+            expect(Download.available().contains { $0.name == "large-v3-turbo-q5_0" }, "lists the models to download")
             let now = Date()
             for (id, kind, status) in [("1", Kind.later, Status.pending), ("2", .transcribe, .recording), ("3", .dictation, .transcribing)] {
                 try FileManager.default.copyItem(atPath: wav, toPath: store.url(id, "wav").path)
@@ -115,10 +208,10 @@ enum Dev {
             m.active = nil
 
             // Real tab on screen, going through each state.
-            m.floating = false
+            m.options.floating = false
             let w = FloatingPanel(model: m)
             func settle(_ s: Double = 0.7) async throws { try await Task.sleep(for: .seconds(s)) }
-            try await settle(1.5)
+            try await settle(2)
             expect(!w.panel.isVisible && m.phase == .idle, "tab hidden and icon at rest when idle")
             m.active = Recording(id: "x", createdAt: now, kind: .dictation, status: .recording)
             try await settle()
@@ -134,6 +227,55 @@ enum Dev {
             expect(w.panel.isVisible && m.tab == .message, "tab shows the result")
             try await settle(1.8)
             expect(!w.panel.isVisible, "tab goes back in on its own at the end")
+
+            // Record and transcribe leaves the text in the notch, then puts it away.
+            m.present(m.recordings[0], for: 1.2)
+            try await settle()
+            expect(w.panel.isVisible && m.tab == .result, "tab shows the text, ready to copy")
+            try await settle(1.4)
+            expect(m.tab == nil && !w.panel.isVisible || m.pointerOnTab(), "the text goes away on its own")
+
+            // Each setting shows and hides the right parts.
+            m.pointing = true
+            expect(m.tab == nil, "pointing at the notch does nothing unless chosen")
+            m.options.hover = true
+            try await settle()
+            expect(m.tab == .actions && w.panel.isVisible, "pointing at the notch brings out the quick actions")
+            m.pointing = false
+            m.options.place = .menuBar
+            m.active = Recording(id: "x", createdAt: now, kind: .dictation, status: .recording)
+            expect(m.tab == nil && m.phase == .recording, "menu bar only: no tab, the icon still shows it")
+            m.active = nil
+            m.options.place = .notch
+            m.options.hover = false
+            expect(m.options.hover, "notch only: there's always a way to open the panel")
+            m.options.shortcut = true
+            m.options.hover = false
+            expect(!m.options.hover && Options.load() == m.options, "the shortcut is enough, and settings are remembered")
+            m.options = Options()
+
+            // The whole app: opening the panel from the menu bar and from the notch.
+            let d = AppDelegate()
+            d.start(m)
+            try await settle(0.5)
+            _ = d.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+            try await settle()
+            expect(d.popover.isShown && !m.panelAtNotch && d.item.isVisible, "opening Dito again shows the panel at the menu bar")
+            m.options.place = .notch
+            try await settle(1.5)
+            expect(d.popover.isShown && m.panelAtNotch && !d.item.isVisible, "hiding the menu bar icon moves the open panel to the notch")
+            d.popover.close()
+            try await settle(1.2)
+            expect(!m.panelAtNotch && m.tab == nil, "closing the panel puts the tab back in")
+            _ = d.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+            try await settle(1.5)
+            expect(d.popover.isShown && m.panelAtNotch, "without the icon, opening Dito again shows the panel at the notch")
+            m.options.place = .menuBar
+            try await settle(1.5)
+            expect(d.popover.isShown && !m.panelAtNotch && m.tab == nil, "hiding the notch moves the panel to the menu bar")
+            d.popover.close()
+            NSStatusBar.system.removeStatusItem(d.item)
+            m.options = Options()
 
             // Progress: steady, follows Whisper's reports, never goes back.
             var e = Estimate(now: 0, expected: 2)
@@ -194,9 +336,44 @@ enum Dev {
             tab(3)
             m.messageIcon = "doc.on.doc.fill"; m.message = "Copied. Needs permission to paste"
             tab(4)
-            m.message = nil; m.floating = true
+            m.message = nil; m.options.floating = true
             tab(5)
-            m.floating = false
+            m.options.floating = false; m.panelAtNotch = true
+            tab(6)
+            m.panelAtNotch = false
+            snap(NotchView(model: m, state: state, about: .paste, tab: .actions).padding(.horizontal, 30), "\(out)/\(t)-w9.png")
+            m.present(list[3])
+            tab(10)
+            m.present(Recording(id: "s", createdAt: Date(), kind: .transcribe, status: .done, text: "See you at three."))
+            tab(11)
+            m.dismissResult()
+            for (n, detail) in [(7, Options.Detail.minimal), (8, .detailed)] {
+                m.options.tab = detail
+                m.active = Recording(id: "x", createdAt: Date(), kind: .dictation, status: .recording)
+                tab(n)
+                m.active = nil
+            }
+            m.options = Options()
+            m.recordings = list
+            snap(PanelView(model: m, settings: true), "\(out)/\(t)-5-settings.png")
+            for (n, topic, change) in [(1, Topic.hover, { $0.hover = true }), (2, .panel, { $0.place = .notch }), (3, .tab, { $0.tab = .detailed }),
+                                       (4, .floating, { $0.floating = true }), (5, .place, { $0.place = .menuBar })] as [(Int, Topic, (inout Options) -> Void)] {
+                m.options = Options()
+                change(&m.options)
+                snap(SettingsView(model: m, topic: topic) {}.frame(width: 368), "\(out)/\(t)-s\(n).png")
+            }
+            m.options = Options()
+            m.download = Download("downloading\t1\tlarge-v3-turbo-q5_0\t574041195\t")
+            m.download?.fraction = 0.43
+            snap(SettingsView(model: m, topic: .model) {}.frame(width: 368), "\(out)/\(t)-s6.png")
+            m.download = nil
+            snap(SettingsView(model: m, topic: .model) {}.frame(width: 368), "\(out)/\(t)-s7.png")
+            m.options.panel = .compact
+            snap(PanelView(model: m), "\(out)/\(t)-6-compact.png")
+            m.active = Recording(id: "x", createdAt: Date(), kind: .transcribe, status: .recording)
+            snap(PanelView(model: m), "\(out)/\(t)-7-compact-recording.png")
+            m.active = nil
+            m.options = Options()
             snap(IconSheet(dark: dark), "\(out)/\(t)-icon.png")
         }
     }
@@ -240,11 +417,15 @@ if args.count == 3, args[1] == "--transcribe" {
     Task { exit(await Dev.transcribe(args[2])) }
     app.setActivationPolicy(.prohibited)
     app.run()
+} else if args.count == 3, args[1] == "--get" {
+    Task { exit(await Dev.get(args[2])) }
+    app.setActivationPolicy(.prohibited)
+    app.run()
 } else if args.count == 3, args[1] == "--shots" {
     app.setActivationPolicy(.prohibited)
     try MainActor.assumeIsolated { try Dev.shots(args[2]) }
 } else if args.count == 4, args[1] == "--check" {
-    app.setActivationPolicy(.prohibited)
+    app.setActivationPolicy(.accessory)
     Task { exit(await Dev.check(args[2], args[3])) }
     app.run()
 } else {

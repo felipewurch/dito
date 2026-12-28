@@ -20,13 +20,16 @@ final class NotchState: ObservableObject {
 }
 
 /// A tab that slides out of the notch during recording, transcription and the final notice, then goes back in,
-/// unless "Keep button below the notch" is on. Without a notch, it comes from below the menu bar.
+/// unless "Keep button below the notch" is on. Pointing at the notch can also bring it out. Without a notch, it comes from below the menu bar.
 @MainActor
 final class FloatingPanel {
     let panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     let state = NotchState()
     private let model: AppModel
     private var bag = Set<AnyCancellable>()
+    private var mouse: Any?
+    private var watch: Timer?
+    private var away = 0
 
     init(model: AppModel) {
         self.model = model
@@ -45,10 +48,12 @@ final class FloatingPanel {
             .sink { [weak self] _ in MainActor.assumeIsolated { if self?.panel.isVisible == true { self?.place() } } }.store(in: &bag)
         // objectWillChange fires before the change; receive(on:) reads the updated state.
         model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.refresh() }.store(in: &bag)
+        model.pointerOnTab = { [weak self] in self?.pointerOn(depth: 110) ?? false }
         refresh()
     }
 
     private func refresh() {
+        followMouse(model.options.hover && model.options.inNotch)
         let wanted = model.tab != nil
         guard wanted != state.open else { return }
         if wanted {
@@ -71,15 +76,69 @@ final class FloatingPanel {
     }
 
     private func place() {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        var notch = CGSize(width: 220, height: 0), center = screen.frame.midX, top = screen.visibleFrame.maxY
-        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            notch = CGSize(width: right.minX - left.maxX, height: screen.safeAreaInsets.top)
-            center = (left.maxX + right.minX) / 2
-            top = screen.frame.maxY
-        }
+        guard let screen = (model.pointing ? Self.screenPointedAt() : nil) ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let (notch, center, top) = Self.geometry(screen)
         if state.notch != notch { state.notch = notch }
         let size = NotchView.size(notch)
         panel.setFrame(NSRect(x: center - size.width / 2, y: top - size.height, width: size.width, height: size.height), display: true)
+    }
+
+    private static func geometry(_ screen: NSScreen) -> (notch: CGSize, center: CGFloat, top: CGFloat) {
+        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            return (CGSize(width: right.minX - left.maxX, height: screen.safeAreaInsets.top), (left.maxX + right.minX) / 2, screen.frame.maxY)
+        }
+        return (CGSize(width: 220, height: 0), screen.frame.midX, screen.visibleFrame.maxY)
+    }
+
+    /// The visible tab, in the view's coordinates: the open panel's arrow points to it.
+    var anchor: NSRect { NSRect(x: 0, y: 0, width: state.notch.width, height: state.notch.height + NotchView.actionsDepth) }
+
+    // MARK: Pointing at the notch
+
+    private func followMouse(_ on: Bool) {
+        if on, mouse == nil {
+            mouse = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+                MainActor.assumeIsolated { self?.mouseMoved() }
+            }
+        } else if !on, let m = mouse {
+            NSEvent.removeMonitor(m)
+            mouse = nil
+        }
+    }
+
+    private func mouseMoved() {
+        guard watch == nil, Self.screenPointedAt() != nil else { return }
+        away = 0
+        // Waits a moment, so passing by doesn't bring the tab out; then watches until the pointer leaves.
+        let t = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.checkPointer() } }
+        RunLoop.main.add(t, forMode: .common)
+        watch = t
+    }
+
+    private func checkPointer() {
+        let onTab = model.pointing && pointerOn(depth: NotchView.actionsDepth + 24)
+        let near = onTab || Self.screenPointedAt() != nil
+        away = near ? 0 : away + 1
+        if near, !model.pointing { model.pointing = true }
+        if away >= (model.pointing ? 3 : 1) {
+            if model.pointing { model.pointing = false }
+            watch?.invalidate()
+            watch = nil
+        }
+    }
+
+    private func pointerOn(depth: CGFloat) -> Bool {
+        let height = state.notch.height + depth
+        return panel.isVisible && NSRect(x: panel.frame.minX - 10, y: panel.frame.maxY - height, width: panel.frame.width + 20, height: height + 1)
+            .contains(NSEvent.mouseLocation)
+    }
+
+    /// Behind the notch or, on screens without one, at the very top edge.
+    private static func screenPointedAt() -> NSScreen? {
+        let p = NSEvent.mouseLocation
+        return NSScreen.screens.first { s in
+            let g = geometry(s), depth = g.notch.height > 0 ? g.notch.height : 2
+            return abs(p.x - g.center) <= g.notch.width / 2 && p.y >= s.frame.maxY - depth && p.y <= s.frame.maxY + 1
+        }
     }
 }

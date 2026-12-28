@@ -1,4 +1,4 @@
 .build/
 build/
-previa/
+dist/
 .DS_Store

@@ -20,7 +20,7 @@ struct Store {
     init(dir: URL? = nil) throws {
         self.dir = dir ?? FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Dito/Gravacoes")
+            .appendingPathComponent("Dito/Recordings")
         try FileManager.default.createDirectory(at: self.dir, withIntermediateDirectories: true)
     }
 

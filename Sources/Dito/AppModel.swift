@@ -6,7 +6,7 @@ import ServiceManagement
 enum Phase { case idle, recording, processing, done, failed }
 
 /// What the tab below the notch shows.
-enum Tab { case button, recording, processing, message }
+enum Tab { case button, actions, recording, processing, message, result }
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -25,30 +25,49 @@ final class AppModel: ObservableObject {
     @Published private var working = false
     @Published private var outcome: Phase?
     @Published private var peeking = false
+    /// The text that just came out of Record and transcribe, ready to copy in the notch.
+    @Published private(set) var result: Recording?
+    private var resultID = 0
     @Published var message: String?
     @Published var messageIcon = "info.circle.fill"
     @Published var hotkeyProblem = false
     @Published var canPaste = Paster.allowed
-    @Published var language = UserDefaults.standard.string(forKey: "language") ?? "auto" {
-        didSet { UserDefaults.standard.set(language, forKey: "language") }
+    @Published var language = prefs.string(forKey: "language") ?? "auto" {
+        didSet { prefs.set(language, forKey: "language") }
     }
-    @Published var floating = UserDefaults.standard.object(forKey: "floating") as? Bool ?? false {
-        didSet { UserDefaults.standard.set(floating, forKey: "floating") }
+    @Published var options = Options.load() {
+        didSet {
+            var fixed = options
+            fixed.keepReachable()
+            if fixed != options { options = fixed } // runs this again with the fixed value
+            else if options != oldValue { options.save() }
+        }
     }
+    /// The pointer is at the notch.
+    @Published var pointing = false
+    @Published var panelOpen = false
+    /// The panel is open below the notch, which keeps the tab out.
+    @Published var panelAtNotch = false
     @Published var models = Whisper.models()
     @Published var speechModel = Whisper.current() ?? "" {
         didSet {
-            UserDefaults.standard.set(speechModel, forKey: "model")
+            prefs.set(speechModel, forKey: "model")
             refreshLanguages()
         }
     }
     @Published var languages: [String] = []
+    /// A model on its way, and how the last download ended.
+    @Published var download: Download?
+    @Published var downloadNote: String?
+    private var downloadTimer: Timer?
     @Published var openAtLogin = SMAppService.mainApp.status == .enabled
 
     let store: Store
     let whisper = Whisper()
     var lastApp: NSRunningApplication?
     var closePopover: () -> Void = {}
+    var openFromNotch: () -> Void = {}
+    var pointerOnTab: () -> Bool = { false }
 
     private var recorder: AVAudioRecorder?
     private var timer: Timer?
@@ -73,11 +92,14 @@ final class AppModel: ObservableObject {
     }
 
     var tab: Tab? {
+        guard options.inNotch || panelAtNotch else { return nil }
         if active != nil { return .recording }
         if dictating { return .processing }
         if message != nil { return .message }
+        if result != nil { return .result }
         if peeking { return .processing }
-        return floating ? .button : nil
+        if panelAtNotch || (pointing && options.hover) { return .actions }
+        return options.floating ? .button : nil
     }
 
     var pending: [Recording] { recordings.filter { $0.status == .pending || $0.status == .failed } }
@@ -99,8 +121,8 @@ final class AppModel: ObservableObject {
         }
         if kind == .dictation {
             // The system prompt steals focus: only the first time. After that, the panel shows the alert.
-            if !Paster.allowed, !UserDefaults.standard.bool(forKey: "askedPaste") {
-                UserDefaults.standard.set(true, forKey: "askedPaste")
+            if !Paster.allowed, !prefs.bool(forKey: "askedPaste") {
+                prefs.set(true, forKey: "askedPaste")
                 Paster.askPermission()
             }
             closePopover()
@@ -119,6 +141,7 @@ final class AppModel: ObservableObject {
             elapsed = 0
             message = nil
             outcome = nil
+            result = nil
             peeking = false
             heard = []
             levels = levels.map { _ in 0 }
@@ -206,8 +229,10 @@ final class AppModel: ObservableObject {
                     let ok = r.status == .done
                     if announce.remove(next) != nil {
                         peeking = false
-                        show(!ok ? "Failed. The audio is saved in the list" : r.text.isEmpty ? "No speech detected" : "Text ready in the list",
-                             icon: ok && !r.text.isEmpty ? "checkmark.circle.fill" : "info.circle.fill")
+                        if !ok { show("Failed. The audio is saved in the list") }
+                        else if r.text.isEmpty { show("No speech detected") }
+                        else if options.inNotch, !panelOpen { present(r) }
+                        else { show("Text ready in the list", icon: "checkmark.circle.fill") }
                     }
                     finish(ok ? .done : .failed)
                 }
@@ -245,7 +270,7 @@ final class AppModel: ObservableObject {
     }
 
     /// The transcription on display: the one being dictated, or the first in the queue.
-    private var shownID: String? { dictationID ?? queue.first }
+    var shownID: String? { dictationID ?? queue.first }
 
     private func followProgress() {
         if let id = shownID, estimates[id] != nil { progress = estimates[id]!.value(now: CACurrentMediaTime()) }
@@ -269,6 +294,27 @@ final class AppModel: ObservableObject {
             try? await Task.sleep(for: .seconds(1.4))
             if id == outcomeID { outcome = nil }
         }
+    }
+
+    /// Keeps the text in the notch for a while, and for as long as the pointer is on it.
+    func present(_ r: Recording, for seconds: Double = 12) {
+        result = r
+        resultID += 1
+        let id = resultID
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            while id == resultID, result != nil, pointerOnTab() { try? await Task.sleep(for: .seconds(1.5)) }
+            if id == resultID { result = nil }
+        }
+    }
+
+    func dismissResult() { result = nil }
+
+    func copyResult() {
+        guard let text = result?.text else { return }
+        Paster.copy(text)
+        result = nil
+        show("Copied", icon: "checkmark.circle.fill")
     }
 
     /// Long transcriptions show the tab briefly; the menu bar icon follows the rest.
@@ -336,8 +382,59 @@ final class AppModel: ObservableObject {
     /// Called when the panel opens, so files added or removed meanwhile show up.
     func refreshModels() {
         models = Whisper.models()
-        if !models.contains(speechModel), let m = Whisper.current() { speechModel = m }
+        if let m = Whisper.current(), m != speechModel { speechModel = m } // the dito command can change it
         else { refreshLanguages() }
+        if downloadTimer == nil, Download.running() { followDownload() } // Dito was closed meanwhile
+    }
+
+    // MARK: Models to download
+
+    /// Asks the separate downloader for a model; "best" lets it choose for this Mac.
+    func getModel(_ name: String) {
+        guard download == nil else { return }
+        downloadNote = nil
+        do { try Download.start(name) } catch { downloadNote = error.localizedDescription; return }
+        followDownload()
+    }
+
+    func cancelDownload() {
+        Download.cancel()
+        endDownload("Stopped. Download it again to continue where it was.")
+    }
+
+    private func followDownload() {
+        let began = Date()
+        download = Download()
+        downloadTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard let now = Download.status() else {
+                    if Date().timeIntervalSince(began) > 20 { self.endDownload("The downloader didn't start. Try: ~/.local/bin/dito model best") }
+                    return
+                }
+                switch now.state {
+                case .done:
+                    let file = "ggml-\(now.name).bin"
+                    self.models = Whisper.models()
+                    if self.models.contains(file), file != self.speechModel { self.speechModel = file }
+                    self.endDownload(now.message)
+                    self.show("Model ready", icon: "checkmark.circle.fill")
+                case .failed:
+                    self.endDownload(now.message)
+                    self.show("Couldn't get the model", icon: "exclamationmark.triangle.fill")
+                case .looking, .downloading:
+                    if now.alive { self.download = now } else { self.endDownload("The download stopped. Try again to continue where it was.") }
+                }
+            }
+        }
+    }
+
+    private func endDownload(_ note: String) {
+        downloadTimer?.invalidate()
+        downloadTimer = nil
+        download = nil
+        downloadNote = note
+        Download.clear()
     }
 
     /// Goes back to automatic if the model doesn't understand the chosen language.

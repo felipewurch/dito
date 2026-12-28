@@ -1,0 +1,213 @@
+#!/bin/zsh
+# Takes care of Dito's Whisper models and updates. The app itself never uses the internet.
+set -euo pipefail
+home="$HOME/Library/Application Support/Dito"; tools="$home/Tools"; models="$home/Models"
+link="$HOME/.local/bin/dito"; repo="felipewurch/dito"
+settings="${DITO_SETTINGS:-local.dito}" # the tests use another name
+here="${0:A:h}"; list="$here/models.txt"
+stop() { echo "$1" >&2; exit 1; }
+bar=--progress-bar
+starting() { :; } # what to do when a download starts: "fetch" tells the app
+
+help() { cat <<END
+dito models          lists the models, and the best one for this Mac
+dito model <name>    downloads a model and starts using it ("best" picks for you)
+dito remove <name>   deletes a model
+dito update          installs the latest version of Dito
+dito check           checks that everything works
+dito uninstall       removes Dito and keeps your recordings
+END
+}
+
+# --- Models -------------------------------------------------------------------
+# models.txt has one model per line: name, memory in GB it needs to be chosen, bytes, SHA-256, address.
+
+rows() { grep -vE '^\s*(#|$)' "$list"; }
+row() { rows | awk -v n="$1" '$1 == n'; }
+valid() { # a list from the internet is only used if every line makes sense
+  local bad="$(grep -vE '^[A-Za-z0-9._-]+ +(-|[0-9]+) +[0-9]+ +[0-9a-f]{64} +https://huggingface\.co/[A-Za-z0-9._/-]+\.bin$|^\s*(#.*)?$' "$1")"
+  [ -s "$1" ] && [ -z "$bad" ] && grep -qE '^[A-Za-z0-9._-]+ +[0-9]' "$1"
+}
+newest_list() { # models can improve without a new version of Dito
+  [ -z "${DITO_FROM:-}" ] || return 0
+  local new="$(mktemp)"
+  if curl -fsSL -m 15 -o "$new" "https://raw.githubusercontent.com/$repo/main/models.txt" 2>/dev/null && valid "$new"; then list="$new"; fi
+}
+file() { echo "$models/ggml-$1.bin"; }
+memory() { echo $(( $(sysctl -n hw.memsize) / 1073741824 )); }
+free() { mkdir -p "$models"; echo $(( $(df -k "$models" | awk 'NR == 2 {print $4}') * 1024 )); }
+size() { awk -v b="$1" 'BEGIN { if (b >= 1e9) printf "%.1f GB", b / 1e9; else printf "%.0f MB", b / 1e6 }'; }
+
+best() { # the first in the list that fits in this Mac's memory and disk, leaving 2 GB free
+  local name ram bytes rest ours=$(memory) room=$(( $(free) - 2000000000 ))
+  while read -r name ram bytes rest; do
+    [ "$ram" != - ] && (( ours >= ram )) || continue
+    if [ -f "$(file $name)" ] || (( bytes < room )); then echo "$name"; return; fi
+  done < <(rows)
+  stop "There isn't enough free disk space for a Whisper model."
+}
+
+current() {
+  local chosen="$(defaults read "$settings" model 2>/dev/null || true)"
+  if [ -n "$chosen" ] && [ -f "$models/$chosen" ]; then echo "${${chosen#ggml-}%.bin}"; return; fi
+  local all=("$models"/ggml-*.bin(N)); all=(${all:#*silero*})
+  (( $#all )) && echo "${${all[1]:t}#ggml-}" | sed 's/\.bin$//' || true
+}
+
+works() { # transcribes a short recording with a model, given its file
+  local out="$(mktemp -d)" ok=1
+  "$here/whisper-cli" -m "$1" -l en --vad -vm "$here/ggml-silero-v5.1.2.bin" -np -otxt -of "$out/t" -f "$here/sample.wav" >/dev/null 2>&1 \
+    && grep -qi "country" "$out/t.txt" && ok=0
+  rm -rf "$out"; return $ok
+}
+
+download() { # name: leaves the model in place only if it's intact and works
+  local name="$1" line bytes sum url part from
+  local dest="$(file $name)"
+  line="$(row "$name")"
+  if [ -n "$line" ]; then read -r _ _ bytes sum url <<< "$line"
+  else # not in the list: ask the place where whisper.cpp publishes its models
+    local base="https://huggingface.co/ggerganov/whisper.cpp" pointer
+    pointer="$(curl -fsSL "$base/raw/main/ggml-$name.bin" 2>/dev/null)" || stop "Model not found: $name. See the names with: $link models"
+    sum="$(awk -F: '/^oid sha256:/ {print $2}' <<< "$pointer")"; bytes="$(awk '/^size/ {print $2}' <<< "$pointer")"
+    url="$base/resolve/main/ggml-$name.bin"
+    [ -n "$sum" ] && [ -n "$bytes" ] || stop "Model not found: $name"
+  fi
+  intact() { [ -f "$1" ] && [ "$(shasum -a 256 "$1" | cut -d' ' -f1)" = "$sum" ]; }
+  if intact "$dest"; then echo "Model ready: $name"; return; fi
+  part="$dest.part"
+  (( bytes < $(free) )) || stop "Not enough free disk space for $name ($(size $bytes))."
+  echo "Downloading the $name model ($(size $bytes))..."
+  starting "$bytes"
+  # The second address is a copy kept with Dito's releases, in case the first one is gone.
+  local places=("$url" "https://github.com/$repo/releases/download/models/ggml-$name.bin")
+  [ ! -f "${DITO_FROM:-}/ggml-$name.bin" ] || places=("file://${DITO_FROM// /%20}/ggml-$name.bin" $places)
+  for from in $places; do
+    curl -fL $bar --retry 5 -C - -o "$part" "$from" || continue
+    if intact "$part"; then
+      works "$part" || { rm -f "$part"; stop "This version of Dito can't use the $name model. Your current model stays."; }
+      mv -f "$part" "$dest"; echo "Model ready: $name"; return
+    fi
+    rm -f "$part" # wrong content: start over from the next address
+  done
+  stop "Couldn't download $name. Run it again to continue where it stopped."
+}
+
+use() { defaults write "$settings" model "ggml-$1.bin"; echo "Dito now uses $1."; }
+
+# --- Commands -----------------------------------------------------------------
+
+case "${1:-help}" in
+  models)
+    newest_list
+    pick="$(best)"; now="$(current)"
+    printf '%-26s %8s  %s\n' MODEL SIZE ""
+    { rows | awk '{print $1, $3}'; for f in "$models"/ggml-*.bin(N); do n="${${f:t:r}#ggml-}"; [[ "$n" == *silero* ]] || [ -n "$(row $n)" ] || echo "$n $(stat -f %z "$f")"; done } |
+    while read -r name bytes; do
+      note=""; [ -f "$(file $name)" ] && note="installed"; [ "$name" = "$now" ] && note="in use"
+      [ "$name" = "$pick" ] && note="${note:+$note, }best for this Mac"
+      printf '%-26s %8s  %s\n' "$name" "$(size $bytes)" "$note"
+    done ;;
+
+  model)
+    name="${${${2:-}#ggml-}%.bin}"
+    [[ "$name" =~ '^[A-Za-z0-9][A-Za-z0-9._-]*$' ]] || stop "Say which model: $link model best"
+    newest_list
+    [ "$name" != best ] || name="$(best)"
+    download "$name"; use "$name" ;;
+
+  fetch) # opened by the app through Dito Downloader: "Download/request" has the name, "Download/status" the answer
+    home="${here:h}"; models="$home/Models"; cd "$home/Download"; name="$(head -1 request)"; rm -f request
+    bar=-sS; asked="$name"
+    tell() { print -r -- "$1"$'\t'"$$"$'\t'"$name"$'\t'"${2:-0}"$'\t'"${3:-}" > status.new; mv -f status.new status; }
+    starting() { tell downloading "$1"; }
+    tell looking
+    [[ "$name" =~ '^[A-Za-z0-9][A-Za-z0-9._-]*$' ]] || { tell failed 0 "Unknown model."; exit 1; }
+    newest_list
+    if [ "$name" = best ]; then name="$(best 2>/dev/null)" || { name=best; tell failed 0 "There isn't enough free disk space."; exit 1; }; fi
+    if [ "$asked" = best ] && [ "$name" = "$(current)" ]; then tell done 0 "You already have the best model for this Mac."; exit; fi
+    if (download "$name") > log 2>&1; then tell done 0 "Dito now uses $name."
+    else tell failed 0 "$(tail -1 log)"; exit 1; fi ;;
+
+  remove)
+    name="${${${2:-}#ggml-}%.bin}"
+    [[ "$name" =~ '^[A-Za-z0-9][A-Za-z0-9._-]*$' ]] && [[ "$name" != *silero* ]] && [ -f "$(file $name)" ] || stop "Not installed: ${2:-}. See: $link models"
+    [ "$name" != "$(current)" ] || stop "Dito is using $name. Choose another one first: $link model best"
+    rm -f "$(file $name)"; echo "Deleted: $name" ;;
+
+  update)
+    # A temporary file, because the update replaces this program.
+    tmp="$(mktemp)"
+    curl -fsSL --retry 5 -o "$tmp" "https://github.com/$repo/releases/latest/download/install.sh" || stop "Couldn't reach the latest version. Try again later."
+    exec /bin/zsh "$tmp" ;;
+
+  check)
+    bad=0
+    say() { if [ "$1" = 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; bad=1; fi }
+    app="${DITO_DEST:-/Applications}/Dito.app"; [ -d "$app" ] || app="$HOME/Applications/Dito.app"
+    r=0; codesign --verify --strict "$app" 2>/dev/null || r=1; say $r "app: $app"
+    r=0; codesign --verify --strict "$here/whisper-cli" 2>/dev/null || r=1; say $r "Whisper engine"
+    now="$(current)"; r=0; [ -n "$now" ] && works "$(file $now)" || r=1; say $r "transcribes with ${now:-no model}"
+    r=0; pgrep -f "^$app/Contents/MacOS/Dito" >/dev/null || r=1; say $r "Dito is open"
+    (( bad )) && echo "To repair it, run: $link update"
+    exit $bad ;;
+
+  uninstall)
+    for app in "${DITO_DEST:-/Applications}/Dito.app" "$HOME/Applications/Dito.app"; do
+      pkill -f "^$app/Contents/MacOS/Dito" 2>/dev/null || true
+      rm -rf "$app"
+    done
+    tccutil reset Accessibility "$settings" >/dev/null 2>&1 || true
+    tccutil reset Microphone "$settings" >/dev/null 2>&1 || true
+    [ "$(readlink "$link" 2>/dev/null)" != "$tools/dito" ] || rm -f "$link"
+    rm -rf "$tools"
+    echo "Dito was removed. Your recordings and models are still in:"
+    echo "  $home"
+    echo "To delete them too, move that folder to the Trash." ;;
+
+  setup) # used by install.sh, with the folder that has the new app and tools
+    new="${2:?}"
+    busy() { grep -qsE '"status":"(recording|transcribing)"' "$home/Recordings/"*.json(N) /dev/null && pgrep -x Dito >/dev/null; }
+    ! busy || stop "Dito is recording or transcribing. Try again when it's done."
+
+    # 1. The model, checked with the new engine. Nothing has been replaced yet if this fails.
+    now="$(current)"
+    if [ -z "$now" ]; then newest_list; name="$(best)"; download "$name"; use "$name"
+    else works "$(file $now)" || stop "The new engine can't use the $now model. Nothing was changed."; fi
+
+    # 2. The engine and this program.
+    mkdir -p "$home" "$models"
+    rm -rf "$tools.new"; cp -R "$new/tools" "$tools.new"
+    cp -f "$new/tools/ggml-silero-v5.1.2.bin" "$models/"
+    rm -rf "$tools"; mv "$tools.new" "$tools"
+    if [ ! -e "$link" ] || [ -L "$link" ]; then mkdir -p "${link:h}"; ln -sfn "$tools/dito" "$link"; fi
+
+    # 3. The app, only if it changed: macOS ties permissions to the exact build.
+    dest=/Applications; [ -w "$dest" ] || { dest="$HOME/Applications"; mkdir -p "$dest"; }
+    dest="${DITO_DEST:-$dest}"; app="$dest/Dito.app"
+    id() { codesign -dvvv "$1" 2>&1 | awk -F= '/^CDHash=/ {print $2}'; }
+    if [ -d "$app" ] && [ "$(id "$app")" = "$(id "$new/Dito.app")" ]; then
+      echo "Dito is up to date. Permissions unchanged."
+    else
+      ! busy || stop "Dito is recording or transcribing. Try again when it's done."
+      codesign --verify --strict "$new/Dito.app"
+      rm -rf "$dest/.Dito.new"; cp -R "$new/Dito.app" "$dest/.Dito.new"
+      pid="$(pgrep -f "^$app/Contents/MacOS/Dito" || true)"
+      if [ -n "$pid" ]; then kill ${=pid}; sleep 1; fi
+      # Clear the old permissions, so the switches in System Settings aren't misleading.
+      if [ -d "$app" ]; then
+        tccutil reset Accessibility "$settings" >/dev/null 2>&1 || true
+        tccutil reset Microphone "$settings" >/dev/null 2>&1 || true
+        defaults delete "$settings" askedPaste >/dev/null 2>&1 || true
+        rm -rf "$app"
+      fi
+      mv "$dest/.Dito.new" "$app"
+      echo "Installed: $app"
+      echo "Now allow Microphone and Accessibility when Dito asks."
+    fi
+    [ -n "${DITO_DEST:-}" ] || open "$app"
+    echo "To change the model, update or uninstall: $link" ;;
+
+  help|-h|--help) help ;;
+  *) help >&2; exit 2 ;;
+esac

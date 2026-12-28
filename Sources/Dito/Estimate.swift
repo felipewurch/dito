@@ -34,12 +34,12 @@ struct Estimate {
     private static func key(_ model: String) -> String { "secondsPerChunk." + model }
 
     static func expected(_ duration: Double, model: String) -> Double {
-        let known = UserDefaults.standard.double(forKey: key(model))
+        let known = prefs.double(forKey: key(model))
         return chunks(duration) * (known > 0 ? known : 1.7)
     }
 
     static func learn(_ duration: Double, took: Double, model: String) {
-        let known = UserDefaults.standard.double(forKey: key(model)), new = took / chunks(duration)
-        UserDefaults.standard.set(known > 0 ? (known + new) / 2 : new, forKey: key(model))
+        let known = prefs.double(forKey: key(model)), new = took / chunks(duration)
+        prefs.set(known > 0 ? (known + new) / 2 : new, forKey: key(model))
     }
 }

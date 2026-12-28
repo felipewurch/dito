@@ -111,7 +111,10 @@ final class StatusIcon {
         case .done: (title, text) = ("", "Dito, done")
         case .failed: (title, text) = ("", "Dito, needs attention")
         }
-        if button.title != title { button.title = title }
+        // Without the tab, the result is only shown here.
+        let notice = model.options.inNotch || model.active != nil || model.dictating ? nil : model.message
+        let shown = notice.map { " " + $0 } ?? (model.options.barText ? title : "")
+        if button.title != shown { button.title = shown }
         if label != text { label = text; button.setAccessibilityLabel(text) }
         guard timer == nil, !(model.phase == .idle && art.settled(at: IconArt.pose(.idle))) else { return }
         last = CACurrentMediaTime()

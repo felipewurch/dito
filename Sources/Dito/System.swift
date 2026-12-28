@@ -5,7 +5,7 @@ import Carbon.HIToolbox
 /// Global shortcuts via Carbon: no extra permission needed.
 final class HotKeys {
     private var actions: [UInt32: () -> Void] = [:]
-    private var refs: [EventHotKeyRef?] = []
+    private var refs: [UInt32: EventHotKeyRef] = [:]
 
     init() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -21,14 +21,19 @@ final class HotKeys {
 
     /// Control + Option + key. False if another app already uses the shortcut.
     func add(_ key: Int, _ action: @escaping () -> Void) -> Bool {
-        let id = UInt32(refs.count + 1)
+        let id = UInt32(key)
         var ref: EventHotKeyRef?
         let ok = RegisterEventHotKey(UInt32(key), UInt32(controlKey | optionKey),
                                      EventHotKeyID(signature: 0x54524E53, id: id),
                                      GetApplicationEventTarget(), 0, &ref) == noErr
-        refs.append(ref)
+        refs[id] = ref
         actions[id] = action
         return ok
+    }
+
+    func remove(_ key: Int) {
+        if let ref = refs.removeValue(forKey: UInt32(key)) { UnregisterEventHotKey(ref) }
+        actions[UInt32(key)] = nil
     }
 }
 
