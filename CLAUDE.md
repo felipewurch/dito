@@ -2,7 +2,7 @@
 
 ## When someone asks you to install or update Dito
 
-- Run the install line from the README. It needs no clone, no Homebrew and no developer tools. It downloads up to 880 MB, so allow several minutes. If it stops, it says why, and running it again continues from there.
+- Run the install line from the README. It needs no clone, no Homebrew and no developer tools. It downloads about 580 MB, so allow several minutes. If it stops, it says why, and running it again continues from there.
 - Don't work around macOS permissions. Tell the person to allow Microphone when asked, and to turn on Dito in System Settings > Privacy & Security > Accessibility.
 - To check it works, run `~/.local/bin/dito check`. Then have them click in a text field, press Control + Option + D, speak, and press it again.
 - To change the model, update or uninstall, use the `dito` command (see the README). Don't reinstall the app to change a model.
