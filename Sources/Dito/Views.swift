@@ -6,6 +6,9 @@ enum Brand {
     static let coral = dynamic(light: (0.86, 0.24, 0.22), dark: (1.0, 0.42, 0.38))
     static let heroTop = Color(red: 0.91, green: 0.27, blue: 0.22)
     static let heroBottom = Color(red: 0.76, green: 0.10, blue: 0.27)
+    /// Recording and progress, on dark backgrounds and in the menu bar.
+    static let glow = Color(nsColor: signal)
+    static let signal = NSColor(srgbRed: 1, green: 0.36, blue: 0.32, alpha: 1)
     static let night = Color(red: 0.085, green: 0.10, blue: 0.15)
     static let hero = LinearGradient(colors: [heroTop, heroBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
 
@@ -203,7 +206,7 @@ struct PanelView: View {
             .accessibilityLabel("Spoken language")
             Spacer()
             Menu {
-                Toggle("Keep floating button on screen", isOn: $model.floating)
+                Toggle("Keep button below the notch", isOn: $model.floating)
                 Toggle("Open at login", isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
                 Divider()
                 Picker("Model", selection: $model.speechModel) {
@@ -407,45 +410,115 @@ struct Row: View {
     }
 }
 
-// MARK: Widget
+// MARK: Tab below the notch
 
-struct FloatingView: View {
-    @ObservedObject var model: AppModel
+/// Bars painted from left to right: the voice while recording, the progress while transcribing.
+struct FillBars: View {
+    let levels: [Float]
+    let fill: Double
 
     var body: some View {
-        HStack(spacing: 12) {
-            if model.active != nil {
-                circle("xmark", "Discard", AnyShapeStyle(.white.opacity(0.14))) { model.cancel() }
-                Meter(levels: model.levels.suffix(24), height: 26, color: Color(red: 1, green: 0.45, blue: 0.40))
-                Text(clock(model.elapsed)).font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
-                circle(model.active?.kind == .dictation ? "checkmark" : "stop.fill", "Stop", AnyShapeStyle(Brand.hero)) { model.stop() }
-            } else if model.dictating {
-                ProgressView().controlSize(.small).padding(.leading, 8)
-                Text("Transcribing…").padding(.trailing, 10)
-            } else if let m = model.message {
-                Image(systemName: model.messageIcon).foregroundStyle(Color(red: 1, green: 0.45, blue: 0.40)).padding(.leading, 8)
-                Text(m).lineLimit(1).padding(.trailing, 10)
-            } else {
-                Capsule().fill(.white.opacity(0.3)).frame(width: 3, height: 16).padding(.leading, 6).help("Drag to move")
-                circle("mic.fill", "Speak and paste", AnyShapeStyle(Brand.hero)) { model.toggle(.dictation) }
+        bars(.white.opacity(0.25))
+            .overlay { bars(Brand.glow).mask(alignment: .leading) { GeometryReader { g in Rectangle().frame(width: g.size.width * fill) } } }
+            .accessibilityHidden(true)
+    }
+
+    private func bars(_ color: Color) -> some View {
+        HStack(spacing: 2.5) {
+            ForEach(Array(levels.enumerated()), id: \.offset) { _, v in
+                Capsule().fill(color).frame(width: 2.5, height: 3 + CGFloat(v) * 19)
             }
         }
-        .font(.system(size: 13, weight: .medium))
+        .frame(height: 22)
+    }
+}
+
+/// Drawn as a single path: the built-in shape is drawn in pieces that come apart while moving.
+struct NotchShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let r: CGFloat = 19, pull: CGFloat = 5 // a softer corner than a plain arc, like the notch's
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY), control1: CGPoint(x: rect.maxX, y: rect.maxY - pull), control2: CGPoint(x: rect.maxX - pull, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r), control1: CGPoint(x: rect.minX + pull, y: rect.maxY), control2: CGPoint(x: rect.minX, y: rect.maxY - pull))
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct NotchView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var state: NotchState
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    /// 42 for the tab and 16 below it for the spring.
+    static func size(_ notch: CGSize) -> CGSize { CGSize(width: notch.width, height: notch.height + 58) }
+
+    private var tab: Tab? { state.open ? model.tab : nil }
+    private var depth: CGFloat { tab == .button ? 30 : tab != nil || still ? 42 : 0 }
+
+    var body: some View {
+        NotchShape().fill(.black)
+            .overlay(alignment: .bottom) { content.frame(width: state.notch.width, height: tab == .button ? 30 : 42) }
+            .frame(width: state.notch.width, height: Self.size(state.notch).height)
+            .geometryGroup() // the content moves with the tab, even while it fades
+            .offset(y: depth - 58) // slides without changing size, so the edges stay clean
+            .opacity(still && tab == nil ? 0 : 1)
+            .animation(still ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.72), value: tab)
+            .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder private var content: some View {
+        ZStack {
+            switch tab {
+            case .recording, .processing:
+                let recording = tab == .recording
+                HStack(spacing: 0) {
+                    if recording {
+                        circle("xmark", "Discard", AnyShapeStyle(.white.opacity(0.16))) { model.cancel() }.transition(.scale.combined(with: .opacity))
+                        Spacer(minLength: 0)
+                    }
+                    FillBars(levels: recording ? Array(model.levels.suffix(AppModel.voiceCount)) : model.voice, fill: recording ? 1 : model.progress)
+                        .animation(.linear(duration: 0.08), value: model.levels)
+                        .animation(.easeOut(duration: 0.2), value: model.progress)
+                    Spacer(minLength: 0)
+                    if recording {
+                        circle(model.active?.kind == .dictation ? "checkmark" : "stop.fill", "Stop", AnyShapeStyle(Brand.hero)) { model.stop() }
+                            .transition(.scale.combined(with: .opacity))
+                    } else {
+                        Text("\(Int(model.progress * 100))%").font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                            .transition(.opacity).accessibilityLabel("Transcribing, \(Int(model.progress * 100)) percent")
+                    }
+                }
+                .padding(.leading, recording ? 9 : 18).padding(.trailing, recording ? 9 : 18)
+                .transition(.opacity)
+            case .message:
+                HStack(spacing: 7) {
+                    Image(systemName: model.messageIcon).foregroundStyle(Brand.glow)
+                    Text(model.message ?? "").lineLimit(2).minimumScaleFactor(0.85)
+                }
+                .font(.system(size: 12, weight: .medium)).padding(.horizontal, 14)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            case .button:
+                Button { model.toggle(.dictation) } label: {
+                    Image(systemName: "mic.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Brand.glow)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(Press()).help("Speak and paste").accessibilityLabel("Speak and paste")
+                .transition(.opacity)
+            case nil: EmptyView()
+            }
+        }
         .foregroundStyle(.white)
-        .padding(.horizontal, 8)
-        .frame(height: 48)
-        .background(Brand.night, in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.14)))
-        .shadow(color: .black.opacity(0.25), radius: 7)
-        .environment(\.colorScheme, .dark)
-        .fixedSize()
-        .padding(16)
     }
 
     private func circle(_ icon: String, _ label: String, _ fill: AnyShapeStyle, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 13, weight: .bold))
-                .frame(width: 32, height: 32).background(fill, in: Circle()).contentShape(Circle())
+            Image(systemName: icon).font(.system(size: 11, weight: .bold))
+                .frame(width: 26, height: 26).background(fill, in: Circle()).contentShape(Circle())
         }
         .buttonStyle(Press()).help(label).accessibilityLabel(label)
     }

@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private var item: NSStatusItem!
     private var widget: FloatingPanel!
+    private var icon: StatusIcon!
     private var bag = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -42,9 +43,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.hotkeyProblem = ok.contains(false)
 
         widget = FloatingPanel(model: model)
+        if let button = item.button { icon = StatusIcon(button: button, model: model) }
         // objectWillChange fires before the change; receive(on:) reads the updated state.
-        model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.refresh() }.store(in: &bag)
-        refresh()
+        model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.icon?.refresh() }.store(in: &bag)
     }
 
     @objc private func togglePopover() {
@@ -54,21 +55,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.refreshModels()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
-    }
-
-    private func refresh() {
-        let recording = model.active != nil
-        let icon = NSImage(systemSymbolName: recording ? "record.circle.fill" : "waveform", accessibilityDescription: "Dito")
-        icon?.isTemplate = true
-        item.button?.image = icon
-        item.button?.contentTintColor = recording ? .systemRed : nil
-        let time = recording ? " " + clock(model.elapsed) : ""
-        if item.button?.title != time {
-            item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            item.button?.imagePosition = .imageLeading
-            item.button?.title = time
-        }
-
     }
 
     func applicationWillTerminate(_ n: Notification) { model?.shutdown() }
@@ -122,32 +108,47 @@ enum Dev {
             expect(FileManager.default.fileExists(atPath: store.url("1", "srt").path), "creates .srt")
             expect(AppModel(store: store).recordings == m.recordings, "history persists")
             snap(PanelView(model: m), out + "/panel-done.png")
-            snap(FloatingView(model: m), out + "/button.png")
             m.active = Recording(id: "x", createdAt: now, kind: .dictation, status: .recording)
             m.elapsed = 12
             m.levels = (0..<AppModel.barCount).map { abs(sin(Float($0) * 0.7)) }
             snap(PanelView(model: m), out + "/panel-recording.png")
-            snap(FloatingView(model: m), out + "/button-recording.png")
             m.active = nil
 
-            // Real widget on screen, going through each state.
+            // Real tab on screen, going through each state.
             m.floating = false
             let w = FloatingPanel(model: m)
-            func settle() async throws { try await Task.sleep(for: .milliseconds(250)) }
-            func fits() -> Bool { w.panel.isVisible && w.panel.frame.size == NSHostingView(rootView: FloatingView(model: m)).fittingSize }
-            try await settle()
-            expect(!w.panel.isVisible, "widget hidden when idle")
+            func settle(_ s: Double = 0.7) async throws { try await Task.sleep(for: .seconds(s)) }
+            try await settle(1.5)
+            expect(!w.panel.isVisible && m.phase == .idle, "tab hidden and icon at rest when idle")
             m.active = Recording(id: "x", createdAt: now, kind: .dictation, status: .recording)
             try await settle()
-            expect(fits(), "widget appears when recording")
-            m.active = nil; m.dictating = true
+            let screen = NSScreen.main!, notched = screen.safeAreaInsets.top > 0
+            expect(w.panel.isVisible && m.tab == .recording && m.phase == .recording, "tab and icon show the recording")
+            expect(w.panel.frame.width == w.state.notch.width && w.panel.frame.maxY == (notched ? screen.frame : screen.visibleFrame).maxY,
+                   "tab is as wide as the notch and touches it")
+            m.active = nil; m.dictating = true; m.progress = 0.4
             try await settle()
-            expect(fits(), "widget shows it's transcribing, at the right size")
+            expect(w.panel.isVisible && m.tab == .processing && m.phase == .processing, "tab and icon show the transcription")
             m.dictating = false; m.show("Pasted")
             try await settle()
-            expect(fits(), "widget shows the result, at the right size")
-            try await Task.sleep(for: .seconds(1.8))
-            expect(!w.panel.isVisible, "widget goes away on its own at the end")
+            expect(w.panel.isVisible && m.tab == .message, "tab shows the result")
+            try await settle(1.8)
+            expect(!w.panel.isVisible, "tab goes back in on its own at the end")
+
+            // Progress: steady, follows Whisper's reports, never goes back.
+            var e = Estimate(now: 0, expected: 2)
+            let short = stride(from: 0.0, through: 6, by: 0.1).map { e.value(now: $0) }
+            expect(short == short.sorted() && short[0] == 0 && short[10] == 0.5 && short.last! < 1, "progress moves without reports")
+            e = Estimate(now: 0, expected: 2)
+            var long: [Double] = []
+            for i in 0...100 { if i % 25 == 0 { e.report(Double(i) / 100, now: Double(i) / 10) }; long.append(e.value(now: Double(i) / 10)) }
+            expect(long == long.sorted() && long.last! < 1 && long[74] > 0.7, "progress follows the reports")
+            for phase in [Phase.recording, .processing, .done, .failed, .idle] {
+                var art = IconArt(IconArt.pose(.idle))
+                let target = IconArt.pose(phase, level: 0.8, progress: 0.5)
+                for _ in 0..<240 { art.step(to: target, dt: 1 / 120) }
+                expect(art.settled(at: target), "icon reaches \(phase)")
+            }
             m.canPaste = false
             snap(PanelView(model: m), out + "/panel-permission.png")
         } catch { expect(false, error.localizedDescription) }
@@ -181,13 +182,42 @@ enum Dev {
             m.levels = (0..<AppModel.barCount).map { i in let x = Float(i); return abs(sin(x * 0.55) * 0.6 + sin(x * 0.21 + 1) * 0.4) }
             m.active = Recording(id: "x", createdAt: Date(), kind: .dictation, status: .recording)
             snap(PanelView(model: m), "\(out)/\(t)-4-recording.png")
-            snap(FloatingView(model: m), "\(out)/\(t)-w1.png")
-            m.active = nil; m.dictating = true
-            snap(FloatingView(model: m), "\(out)/\(t)-w2.png")
+            let state = NotchState()
+            state.notch = CGSize(width: 220, height: 38)
+            state.open = true
+            func tab(_ n: Int) { snap(NotchView(model: m, state: state).padding(.horizontal, 30), "\(out)/\(t)-w\(n).png") }
+            tab(1)
+            m.active = nil; m.dictating = true; m.progress = 0.42
+            m.voice = AppModel.summary(m.levels)
+            tab(2)
             m.dictating = false; m.messageIcon = "checkmark.circle.fill"; m.message = "Pasted"
-            snap(FloatingView(model: m), "\(out)/\(t)-w3.png")
-            m.message = nil
-            snap(FloatingView(model: m), "\(out)/\(t)-w4.png")
+            tab(3)
+            m.messageIcon = "doc.on.doc.fill"; m.message = "Copied. Needs permission to paste"
+            tab(4)
+            m.message = nil; m.floating = true
+            tab(5)
+            m.floating = false
+            snap(IconSheet(dark: dark), "\(out)/\(t)-icon.png")
+        }
+    }
+
+    /// The menu bar icon moving between states, one row per change.
+    private struct IconSheet: View {
+        let dark: Bool
+        var body: some View {
+            let steps: [(Phase, Phase)] = [(.idle, .recording), (.recording, .processing), (.processing, .done), (.done, .idle), (.processing, .failed)]
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(steps.indices, id: \.self) { i in
+                    HStack(spacing: 14) { ForEach(0..<10) { f in Image(nsImage: frame(steps[i], f)).resizable().frame(width: 57, height: 48) } }
+                }
+                HStack(spacing: 14) { ForEach(0..<10) { f in Image(nsImage: IconArt(IconArt.pose(.processing, progress: CGFloat(f) / 9, time: Double(f) * 0.15)).image(ink: dark ? .white : .black)) } }
+            }
+            .padding(16)
+        }
+        func frame(_ change: (Phase, Phase), _ f: Int) -> NSImage {
+            var art = IconArt(IconArt.pose(change.0, level: 0.8, progress: 1))
+            for _ in 0..<(f * 6) { art.step(to: IconArt.pose(change.1, level: 0.8, progress: 0.1), dt: 1 / 120) }
+            return art.image(ink: dark ? .white : .black)
         }
     }
 

@@ -11,7 +11,8 @@ Turns speech into text on your own Mac. Dito is a simple, lightweight menu bar a
 | Record and save | ⌃⌥G | Saves the audio to transcribe later |
 
 - Any of the three shortcuts stops the current recording.
-- A small widget shows the recording and the result, then disappears. You can also keep a microphone button on screen.
+- A tab slides out of the notch to show the recording, the transcription progress and the result, then goes back in. You can also keep a microphone button there. On screens without a notch, it comes from below the menu bar.
+- The menu bar icon follows along: it moves with your voice, fills up from 0 to 100% during transcription and turns into a check mark at the end.
 - Every recording stays in a list, where you can copy the text, transcribe again, show the file in Finder or move it to the Trash.
 - If Dito closes during a recording or transcription, the audio is kept to transcribe later.
 - The language is detected automatically, or you can pick any language the model supports.
@@ -80,7 +81,9 @@ Neither mode uses the microphone. `--check` tries to reach example.com to confir
 - `Whisper.swift`: runs `whisper-cli`
 - `Offline.swift`: network block
 - `System.swift`: global shortcuts and pasting
-- `FloatingPanel.swift`: widget window
+- `FloatingPanel.swift`: tab below the notch
+- `StatusIcon.swift`: animated menu bar icon
+- `Estimate.swift`: transcription progress
 - `Views.swift`: interface
 - `main.swift`: menu bar and test modes
 

@@ -2,15 +2,29 @@ import AppKit
 import AVFoundation
 import ServiceManagement
 
+/// What Dito is doing, as shown by the menu bar icon.
+enum Phase { case idle, recording, processing, done, failed }
+
+/// What the tab below the notch shows.
+enum Tab { case button, recording, processing, message }
+
 @MainActor
 final class AppModel: ObservableObject {
     static let barCount = 48
+    static let voiceCount = 26
 
     @Published var recordings: [Recording] = []
     @Published var active: Recording?
     @Published var elapsed: Double = 0
     @Published var levels = [Float](repeating: 0, count: AppModel.barCount)
     @Published var dictating = false
+    /// Transcription in progress, from 0 to 1.
+    @Published var progress: Double = 0
+    /// The shape of the whole recording, which fills up during transcription.
+    @Published var voice = [Float](repeating: 0, count: AppModel.voiceCount)
+    @Published private var working = false
+    @Published private var outcome: Phase?
+    @Published private var peeking = false
     @Published var message: String?
     @Published var messageIcon = "info.circle.fill"
     @Published var hotkeyProblem = false
@@ -39,7 +53,12 @@ final class AppModel: ObservableObject {
     private var recorder: AVAudioRecorder?
     private var timer: Timer?
     private var starting = false
-    private var working = false
+    private var estimates: [String: Estimate] = [:]
+    private var progressTimer: Timer?
+    private var dictationID: String?
+    private var announce = Set<String>()
+    private var heard: [Float] = []
+    private var outcomeID = 0
     private var queue: [String] = []
     private var messageID = 0
 
@@ -47,6 +66,18 @@ final class AppModel: ObservableObject {
         self.store = store
         recordings = store.load()
         refreshLanguages()
+    }
+
+    var phase: Phase {
+        active != nil ? .recording : outcome ?? (dictating || working ? .processing : .idle)
+    }
+
+    var tab: Tab? {
+        if active != nil { return .recording }
+        if dictating { return .processing }
+        if message != nil { return .message }
+        if peeking { return .processing }
+        return floating ? .button : nil
     }
 
     var pending: [Recording] { recordings.filter { $0.status == .pending || $0.status == .failed } }
@@ -87,6 +118,9 @@ final class AppModel: ObservableObject {
             active = r
             elapsed = 0
             message = nil
+            outcome = nil
+            peeking = false
+            heard = []
             levels = levels.map { _ in 0 }
             let t = Timer(timeInterval: 0.06, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.tick() }
@@ -104,7 +138,9 @@ final class AppModel: ObservableObject {
         recorder.updateMeters()
         elapsed = recorder.currentTime
         levels.removeFirst()
-        levels.append(max(0, min(1, (recorder.averagePower(forChannel: 0) + 50) / 45)))
+        let level = max(0, min(1, (recorder.averagePower(forChannel: 0) + 50) / 45))
+        levels.append(level)
+        heard.append(level)
     }
 
     private func finishRecorder() -> Recording? {
@@ -113,7 +149,16 @@ final class AppModel: ObservableObject {
         rec.stop()
         timer?.invalidate()
         (timer, recorder, active) = (nil, nil, nil)
+        voice = Self.summary(heard)
         return r
+    }
+
+    /// The loudest moment of each part of the recording.
+    static func summary(_ levels: [Float]) -> [Float] {
+        (0..<voiceCount).map { i in
+            let from = i * levels.count / voiceCount, to = max(from + 1, (i + 1) * levels.count / voiceCount)
+            return levels[min(from, levels.count)..<min(to, levels.count)].max() ?? 0
+        }
     }
 
     func stop() {
@@ -122,8 +167,11 @@ final class AppModel: ObservableObject {
         recordings.insert(r, at: 0)
         persist(r)
         switch r.kind {
-        case .later: show("Saved for later", icon: "tray.and.arrow.down.fill")
-        case .transcribe: transcribe(r.id); show("Transcribing. The text will be in the list", icon: "waveform")
+        case .later: show("Saved for later", icon: "tray.and.arrow.down.fill"); finish(.done)
+        case .transcribe:
+            announce.insert(r.id)
+            transcribe(r.id)
+            peek()
         case .dictation: Task { await dictate(r) }
         }
     }
@@ -152,7 +200,17 @@ final class AppModel: ObservableObject {
         working = true
         Task {
             while let next = queue.first {
-                if let r = recordings.first(where: { $0.id == next }) { _ = await process(r) }
+                if let r = recordings.first(where: { $0.id == next }) {
+                    let r = await process(r)
+                    try? await Task.sleep(for: .milliseconds(200)) // lets the bar reach the end
+                    let ok = r.status == .done
+                    if announce.remove(next) != nil {
+                        peeking = false
+                        show(!ok ? "Failed. The audio is saved in the list" : r.text.isEmpty ? "No speech detected" : "Text ready in the list",
+                             icon: ok && !r.text.isEmpty ? "checkmark.circle.fill" : "info.circle.fill")
+                    }
+                    finish(ok ? .done : .failed)
+                }
                 queue.removeFirst()
             }
             working = false
@@ -163,9 +221,19 @@ final class AppModel: ObservableObject {
 
     private func process(_ recording: Recording) async -> Recording {
         var r = recording
+        let id = r.id, model = speechModel, started = CACurrentMediaTime()
+        estimates[id] = Estimate(now: started, expected: Estimate.expected(r.duration, model: model))
+        followProgress()
+        defer {
+            if id == shownID { progress = 1 }
+            estimates[id] = nil
+        }
         do {
-            r.text = try await whisper.transcribe(store.url(r.id, "wav"), language: language,
-                                                  keep: store.dir.appendingPathComponent(r.id))
+            r.text = try await whisper.transcribe(store.url(id, "wav"), language: language,
+                                                  keep: store.dir.appendingPathComponent(id)) { p in
+                Task { @MainActor in self.estimates[id]?.report(p, now: CACurrentMediaTime()) }
+            }
+            Estimate.learn(r.duration, took: CACurrentMediaTime() - started, model: model)
             r.status = .done
             r.error = nil
         } catch {
@@ -176,20 +244,57 @@ final class AppModel: ObservableObject {
         return r
     }
 
+    /// The transcription on display: the one being dictated, or the first in the queue.
+    private var shownID: String? { dictationID ?? queue.first }
+
+    private func followProgress() {
+        if let id = shownID, estimates[id] != nil { progress = estimates[id]!.value(now: CACurrentMediaTime()) }
+        guard progressTimer == nil else { return }
+        let t = Timer(timeInterval: 0.06, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.estimates.isEmpty { self.progressTimer?.invalidate(); self.progressTimer = nil } else { self.followProgress() }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        progressTimer = t
+    }
+
+    /// Shows the result in the menu bar icon for a moment.
+    private func finish(_ result: Phase) {
+        outcome = result
+        outcomeID += 1
+        let id = outcomeID
+        Task {
+            try? await Task.sleep(for: .seconds(1.4))
+            if id == outcomeID { outcome = nil }
+        }
+    }
+
+    /// Long transcriptions show the tab briefly; the menu bar icon follows the rest.
+    private func peek() {
+        peeking = true
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            peeking = false
+        }
+    }
+
     private func dictate(_ recording: Recording) async {
-        dictating = true
+        (dictationID, dictating) = (recording.id, true)
         var r = recording
         r.status = .transcribing
         update(r)
         r = await process(r)
-        dictating = false
-        if r.status == .failed { show("Failed. The audio is saved in the list"); return }
-        if r.text.isEmpty { show("No speech detected"); return }
+        defer { (dictationID, dictating) = (nil, false) }
+        if r.status == .failed { show("Failed. The audio is saved in the list"); finish(.failed); return }
+        if r.text.isEmpty { show("No speech detected"); finish(.failed); return }
         let text = r.text.replacingOccurrences(of: "\n", with: " ")
         let pasted = await Paster.paste(text, fallback: lastApp)
         canPaste = Paster.allowed
         show(pasted ? "Pasted" : canPaste ? "Copied. Paste with ⌘V" : "Copied. Needs permission to paste",
              icon: pasted ? "checkmark.circle.fill" : "doc.on.doc.fill")
+        finish(.done)
     }
 
     // MARK: List

@@ -7,69 +7,79 @@ final class ClickHost<V: View>: NSHostingView<V> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// Appears during recording, transcription and the final notice; then disappears,
-/// unless "Keep floating button on screen" is on.
+/// macOS keeps windows below the menu bar; this one starts behind the notch.
+final class NotchPanel: NSPanel {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+/// The notch of the current screen and whether the tab is out.
+@MainActor
+final class NotchState: ObservableObject {
+    @Published var open = false
+    @Published var notch = CGSize(width: 220, height: 0)
+}
+
+/// A tab that slides out of the notch during recording, transcription and the final notice, then goes back in,
+/// unless "Keep button below the notch" is on. Without a notch, it comes from below the menu bar.
 @MainActor
 final class FloatingPanel {
-    let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    let panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    let state = NotchState()
     private let model: AppModel
-    private let host: ClickHost<FloatingView>
     private var bag = Set<AnyCancellable>()
-    private var placing = false
-    private var hiding = false
 
     init(model: AppModel) {
         self.model = model
-        host = ClickHost(rootView: FloatingView(model: model))
-        panel.level = .floating
+        let host = ClickHost(rootView: NotchView(model: model, state: state))
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
+        panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
-        panel.isMovableByWindowBackground = true
         panel.contentView = host
-        NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: panel)
-            .sink { [weak self] _ in
-                guard let self, !self.placing else { return }
-                UserDefaults.standard.set([self.panel.frame.midX, self.panel.frame.minY], forKey: "floatingSpot")
-            }.store(in: &bag)
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in MainActor.assumeIsolated { if self?.panel.isVisible == true { self?.place() } } }.store(in: &bag)
         // objectWillChange fires before the change; receive(on:) reads the updated state.
         model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.refresh() }.store(in: &bag)
         refresh()
     }
 
     private func refresh() {
-        guard model.floating || model.active != nil || model.dictating || model.message != nil else {
-            guard panel.isVisible, !hiding else { return }
-            hiding = true
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.18; panel.animator().alphaValue = 0 } completionHandler: {
-                MainActor.assumeIsolated {
-                    if self.hiding { self.panel.orderOut(nil) }
-                    self.hiding = false
-                }
+        let wanted = model.tab != nil
+        guard wanted != state.open else { return }
+        if wanted {
+            if panel.isVisible { state.open = true; return }
+            place()
+            panel.orderFrontRegardless()
+            panel.contentView?.layoutSubtreeIfNeeded()
+            // The closed tab is drawn first, so only the slide is animated.
+            DispatchQueue.main.async { [self] in
+                state.open = model.tab != nil
+                if !state.open { panel.orderOut(nil) }
             }
-            return
-        }
-        if hiding { hiding = false }
-        host.layoutSubtreeIfNeeded()
-        let size = host.fittingSize
-        if size != panel.frame.size || !panel.isVisible { place(size) }
-        if !panel.isVisible { panel.alphaValue = 0; panel.orderFrontRegardless() }
-        if panel.alphaValue < 1 {
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.15; panel.animator().alphaValue = 1 }
+        } else {
+            state.open = false
+            Task {
+                try? await Task.sleep(for: .seconds(0.5))
+                if !state.open { panel.orderOut(nil) }
+            }
         }
     }
 
-    private func place(_ size: NSSize) {
-        let saved = (UserDefaults.standard.array(forKey: "floatingSpot") as? [Double]).map { NSPoint(x: $0[0], y: $0[1]) }
-        let savedScreen = saved.flatMap { p in NSScreen.screens.first { $0.frame.contains(p) } }
-        guard let area = (savedScreen ?? NSScreen.main)?.visibleFrame else { return }
-        let spot = savedScreen != nil ? saved! : NSPoint(x: area.midX, y: area.minY + 16)
-        let x = min(max(spot.x - size.width / 2, area.minX), area.maxX - size.width)
-        let y = min(max(spot.y, area.minY), area.maxY - size.height)
-        placing = true
-        panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
-        DispatchQueue.main.async { self.placing = false }
+    private func place() {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        var notch = CGSize(width: 220, height: 0), center = screen.frame.midX, top = screen.visibleFrame.maxY
+        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            notch = CGSize(width: right.minX - left.maxX, height: screen.safeAreaInsets.top)
+            center = (left.maxX + right.minX) / 2
+            top = screen.frame.maxY
+        }
+        if state.notch != notch { state.notch = notch }
+        let size = NotchView.size(notch)
+        panel.setFrame(NSRect(x: center - size.width / 2, y: top - size.height, width: size.width, height: size.height), display: true)
     }
 }
