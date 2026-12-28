@@ -2,6 +2,8 @@
 
 Turns speech into text on your own Mac. Dito is a simple, lightweight menu bar app that records audio and transcribes it locally with Whisper. The Whisper model can be swapped without touching the app.
 
+**Website:** [bala.lat/dito](https://bala.lat/dito)
+
 ## What it does
 
 | Mode | Shortcut | What it does |
