@@ -38,7 +38,7 @@ Open Terminal, paste this line and press Return:
 curl -fsSL https://github.com/felipewurch/dito/releases/latest/download/install.sh | zsh
 ```
 
-It downloads Dito (about 5 MB) and the best Whisper model for your Mac (574 MB), tests that it transcribes, puts Dito in Applications and opens it. If something stops it halfway, run the same line again: it continues from there.
+It downloads Dito (about 5 MB) and the best Whisper model for your Mac (up to 874 MB), tests that it transcribes, puts Dito in Applications and opens it. If something stops it halfway, run the same line again: it continues from there.
 
 Then allow two things when Dito asks:
 
@@ -80,7 +80,7 @@ Dito never updates on its own, and an installed version keeps working without up
 
 **Install without internet**
 
-Save `install.sh` and `Dito.zip` from a [release](https://github.com/felipewurch/dito/releases), and the model file (`ggml-large-v3-turbo-q5_0.bin`), in one folder. Then run `DITO_FROM=/path/to/folder zsh /path/to/folder/install.sh`.
+Save `install.sh` and `Dito.zip` from a [release](https://github.com/felipewurch/dito/releases), and the model file for that Mac (its address is in [`models.txt`](models.txt)), in one folder. Then run `DITO_FROM=/path/to/folder zsh /path/to/folder/install.sh`.
 
 **Where things are**
 
@@ -93,14 +93,22 @@ Save `install.sh` and `Dito.zip` from a [release](https://github.com/felipewurch
 
 ## Models
 
-Dito works with Whisper models in the `whisper.cpp` format (`ggml-*.bin`). It chooses `large-v3-turbo-q5_0`, or `small-q5_1` if there isn't enough free disk space. [`models.txt`](models.txt) has the full list and the order of choice, and the `dito` command always reads its newest version.
+Dito works with Whisper models in the `whisper.cpp` format (`ggml-*.bin`). Dito chooses one for your Mac:
 
-Larger isn't always better. In a small test with real recordings (24 in each language, on an M3 Pro), the default was as accurate as the larger models:
+| Your Mac | Model | Download |
+|---|---|---|
+| 16 GB of memory or more | `large-v3-turbo-q8_0` | 874 MB |
+| 8 GB of memory | `large-v3-turbo-q5_0` | 574 MB |
+| Very little free disk space | `small-q5_1` | 190 MB |
+
+[`models.txt`](models.txt) has the full list and the order of choice, and the `dito` command always reads its newest version.
+
+Larger isn't always better. In a small test with real recordings (24 in each language, on an M3 Pro), larger models than these made no fewer errors:
 
 | Model | Errors, Portuguese | Errors, English | 2 minutes of audio | Memory |
 |---|---|---|---|---|
 | `small-q5_1` | 12.1% | 7.6% | 4 s | 0.6 GB |
-| `large-v3-turbo-q5_0` (default) | 8.8% | 6.6% | 8 s | 1.0 GB |
+| `large-v3-turbo-q5_0` | 8.8% | 6.6% | 8 s | 1.0 GB |
 | `large-v3-turbo-q8_0` | 8.6% | 6.8% | 8 s | 1.3 GB |
 | `large-v3-turbo` | 8.6% | 6.8% | 13 s | 2.1 GB |
 | `large-v3-q5_0` | 9.2% | 7.0% | 27 s | 2.2 GB |
@@ -114,7 +122,7 @@ All the models:
 | `base` | 148 MB | `base-q5_1` (60 MB), `base-q8_0` (82 MB) |
 | `small` | 488 MB | `small-q5_1` (190 MB), `small-q8_0` (264 MB) |
 | `medium` | 1.5 GB | `medium-q5_0` (539 MB), `medium-q8_0` (823 MB) |
-| `large-v3-turbo` | 1.6 GB | `large-v3-turbo-q5_0` (574 MB, default), `large-v3-turbo-q8_0` (874 MB) |
+| `large-v3-turbo` | 1.6 GB | `large-v3-turbo-q5_0` (574 MB), `large-v3-turbo-q8_0` (874 MB) |
 | `large-v3` | 3.1 GB | `large-v3-q5_0` (1.1 GB) |
 <!-- models:end -->
 

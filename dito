@@ -79,8 +79,7 @@ download() { # name: leaves the model in place only if it's intact and works
   (( bytes < $(free) )) || stop "Not enough free disk space for $name ($(size $bytes))."
   echo "Downloading the $name model ($(size $bytes))..."
   starting "$bytes"
-  # The second address is a copy kept with Dito's releases, in case the first one is gone.
-  local places=("$url" "https://github.com/$repo/releases/download/models/ggml-$name.bin")
+  local places=("$url")
   [ ! -f "${DITO_FROM:-}/ggml-$name.bin" ] || places=("file://${DITO_FROM// /%20}/ggml-$name.bin" $places)
   for from in $places; do
     curl -fL $bar --retry 5 -C - -o "$part" "$from" || continue

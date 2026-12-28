@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Prepares a release in dist/: the finished app and an installer that only accepts that exact file.
 #   ./release.sh            builds and prepares
-#   ./release.sh publish    also creates the release on GitHub, with a copy of the automatic models
+#   ./release.sh publish    also creates the release on GitHub
 # The version comes from Info.plist.
 set -euo pipefail
 cd "${0:A:h}"
@@ -25,14 +25,4 @@ grep -q "$sum" dist/install.sh; chmod +x dist/install.sh
 echo "Ready: dist/ (version $version)"
 [ "${1:-}" = publish ] || exit 0
 
-if ! gh release view models >/dev/null 2>&1; then
-  copies=()
-  while read -r name ram bytes model url; do
-    curl -fL --progress-bar -o "dist/ggml-$name.bin" "$url"
-    [ "$(shasum -a 256 "dist/ggml-$name.bin" | cut -d' ' -f1)" = "$model" ]
-    copies+=("dist/ggml-$name.bin")
-  done < <(grep -vE '^\s*(#|$)' models.txt | awk '$2 != "-"')
-  gh release create models $copies --prerelease --title "Whisper models" \
-    --notes "Copies of the models Dito chooses on its own, used only if the original address stops working."
-fi
 gh release create "v$version" dist/Dito.zip dist/install.sh --latest --title "Dito $version" --generate-notes
