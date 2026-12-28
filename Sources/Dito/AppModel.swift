@@ -71,6 +71,12 @@ final class AppModel: ObservableObject {
 
     private var recorder: AVAudioRecorder?
     private var timer: Timer?
+    private var awake: NSObjectProtocol?
+    private var call: AnyObject?
+    private var callChecked = 0.0
+    /// When the recording last moved forward, to notice a microphone that went away.
+    private var moved = 0.0
+    private var restarts = 0
     private var starting = false
     private var estimates: [String: Estimate] = [:]
     private var progressTimer: Timer?
@@ -137,8 +143,18 @@ final class AppModel: ObservableObject {
             try store.save(r)
             guard rec.record() else { throw WhisperError(message: "The microphone didn't start.") }
             recorder = rec
+            if #available(macOS 14.4, *), kind != .dictation, options.calls {
+                // It takes a moment, and longer the first time, when macOS asks for permission.
+                let url = store.url(r.id, "call.wav"), began = CACurrentMediaTime(), id = r.id
+                Task {
+                    let started = await Task.detached { try? CallAudio(url, began: began) }.value
+                    if active?.id == id { call = started } else { started?.stop(); try? FileManager.default.removeItem(at: url) }
+                }
+            }
             active = r
             elapsed = 0
+            moved = CACurrentMediaTime()
+            keepAwake()
             message = nil
             outcome = nil
             result = nil
@@ -158,18 +174,27 @@ final class AppModel: ObservableObject {
 
     private func tick() {
         guard let recorder else { return }
+        let now = CACurrentMediaTime()
+        if recorder.isRecording, recorder.currentTime > elapsed { (elapsed, moved) = (recorder.currentTime, now) }
+        else if now - moved > 4 { interrupted(); return }
+        if elapsed > 60 { restarts = 0 }
         recorder.updateMeters()
-        elapsed = recorder.currentTime
         levels.removeFirst()
-        let level = max(0, min(1, (recorder.averagePower(forChannel: 0) + 50) / 45))
+        var level = max(0, min(1, (recorder.averagePower(forChannel: 0) + 50) / 45))
+        if #available(macOS 14.4, *), let call = call as? CallAudio {
+            level = max(level, min(1, (20 * log10(max(call.level(), 1e-6)) + 50) / 45))
+            if now - callChecked > 1 { callChecked = now; call.followOutput() }
+        }
         levels.append(level)
         heard.append(level)
     }
 
     private func finishRecorder() -> Recording? {
         guard var r = active, let rec = recorder else { return nil }
-        r.duration = rec.currentTime
+        r.duration = max(elapsed, rec.currentTime)
         rec.stop()
+        if #available(macOS 14.4, *) { (call as? CallAudio)?.stop() }
+        call = nil
         timer?.invalidate()
         (timer, recorder, active) = (nil, nil, nil)
         voice = Self.summary(heard)
@@ -199,6 +224,26 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The microphone went away, such as headphones that disconnected: keeps what there is and goes on with the current one.
+    private func interrupted() {
+        guard let kind = active?.kind else { return }
+        stop()
+        guard kind != .dictation else { return }
+        restarts += 1
+        if restarts <= 3 { Task { await start(kind) } } else { restarts = 0; show("The microphone stopped", icon: "mic.slash.fill") }
+    }
+
+    /// Recording and transcribing go on with the screen off. Closing the lid still puts the Mac to sleep.
+    private func keepAwake() {
+        guard awake == nil else { return }
+        awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Recording or transcribing")
+        Task {
+            while active != nil || working || dictating { try? await Task.sleep(for: .seconds(2)) }
+            if let awake { ProcessInfo.processInfo.endActivity(awake) }
+            awake = nil
+        }
+    }
+
     func cancel() {
         guard let r = finishRecorder() else { return }
         do { try store.trash(r.id); show("Discarded (it's in the Trash)") }
@@ -221,6 +266,7 @@ final class AppModel: ObservableObject {
         queue.append(id)
         guard !working else { return }
         working = true
+        keepAwake()
         Task {
             while let next = queue.first {
                 if let r = recordings.first(where: { $0.id == next }) {
@@ -254,6 +300,10 @@ final class AppModel: ObservableObject {
             estimates[id] = nil
         }
         do {
+            let mic = store.url(id, "wav"), others = store.url(id, "call.wav")
+            if FileManager.default.fileExists(atPath: others.path) {
+                await Task.detached { try? CallMix.join(mic, others) }.value // if it fails, the microphone alone is still there
+            }
             r.text = try await whisper.transcribe(store.url(id, "wav"), language: language,
                                                   keep: store.dir.appendingPathComponent(id)) { p in
                 Task { @MainActor in self.estimates[id]?.report(p, now: CACurrentMediaTime()) }

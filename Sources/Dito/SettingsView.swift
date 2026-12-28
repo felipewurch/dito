@@ -63,6 +63,7 @@ struct SettingsView: View {
                 toggle("Open at login", .login, Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
             }
             group {
+                toggle("Record both sides of calls", .calls, $model.options.calls)
                 row("Language", .language) {
                     LanguageMenu(model: model) { Text(AppModel.languageName(model.language)) }.modifier(PlainMenu())
                 }

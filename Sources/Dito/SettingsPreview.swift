@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Each setting, with a sentence about what it changes.
 enum Topic {
-    case place, panel, tab, barText, floating, hover, shortcut, login, language, model, microphone, paste, privacy
+    case place, panel, tab, barText, floating, hover, shortcut, login, calls, language, model, microphone, paste, privacy
 
     func text(_ o: Options) -> String {
         switch self {
@@ -25,6 +25,7 @@ enum Topic {
         case .hover: return "When on, point at the notch to record or to open Dito, without shortcuts."
         case .shortcut: return "When on, press Control + Option + O in any app to open this panel."
         case .login: return "When on, Dito starts by itself with your Mac."
+        case .calls: return "When on, recordings include what you hear in calls, even with headphones. Speak and paste only hears you."
         case .language: return "Detecting works for most people. Choose one if Dito gets it wrong."
         case .model: return "The arrow gets the best model for this Mac. A separate program downloads it, so Dito stays offline."
         case .microphone: return "Needed to record. The audio stays on this Mac."

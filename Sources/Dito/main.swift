@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Carbon.HIToolbox
 import Combine
 import SwiftUI
@@ -141,6 +142,21 @@ enum Dev {
         } catch { print("ERROR: \(error.localizedDescription)"); return 1 }
     }
 
+    /// Records what the Mac plays for a few seconds, without the microphone.
+    static func listen(_ path: String) async -> Int32 {
+        guard #available(macOS 14.4, *) else { print("Needs macOS 14.4"); return 1 }
+        do {
+            try Offline.lock()
+            let now = CACurrentMediaTime()
+            let c = try CallAudio(URL(fileURLWithPath: path), began: now)
+            print("ready in", CACurrentMediaTime() - now)
+            for _ in 0..<8 { try await Task.sleep(for: .seconds(1)); print("level", c.level()); c.followOutput() }
+            c.stop()
+            print("seconds", Double(try AVAudioFile(forReading: URL(fileURLWithPath: path)).length) / 16000)
+            return 0
+        } catch { print("ERROR: \(error.localizedDescription)"); return 1 }
+    }
+
     /// Gets a model the way the settings do: Dito offline, the downloader on its own.
     static func get(_ name: String) async -> Int32 {
         do {
@@ -189,6 +205,32 @@ enum Dev {
                 try FileManager.default.copyItem(atPath: wav, toPath: store.url(id, "wav").path)
                 try store.save(Recording(id: id, createdAt: now, duration: status == .recording ? 0 : 65, kind: kind, status: status))
             }
+            // A call: both sides end up in one file, with nothing lost if they have different lengths.
+            func tone(_ url: URL, _ value: Int16, _ count: AVAudioFrameCount) throws {
+                let kind = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+                let file = try AVAudioFile(forWriting: url, settings: kind.settings, commonFormat: .pcmFormatInt16, interleaved: true)
+                let b = AVAudioPCMBuffer(pcmFormat: kind, frameCapacity: count)!
+                b.frameLength = count
+                for i in 0..<Int(count) { b.int16ChannelData![0][i] = value }
+                try file.write(from: b)
+            }
+            let mic = store.url("mix", "wav"), others = store.url("mix", "call.wav")
+            try tone(mic, 1000, 100_000)
+            try tone(others, 32000, 150_000)
+            try CallMix.join(mic, others)
+            let both = try AVAudioFile(forReading: mic, commonFormat: .pcmFormatInt16, interleaved: true)
+            let sum = AVAudioPCMBuffer(pcmFormat: both.processingFormat, frameCapacity: 150_000)!
+            var heard: [Int16] = []
+            while both.framePosition < both.length { try both.read(into: sum); heard += (0..<Int(sum.frameLength)).map { sum.int16ChannelData![0][$0] } }
+            expect(heard.count == 150_000 && heard[50_000] == 32767 && heard[149_999] == 32000 && !FileManager.default.fileExists(atPath: others.path),
+                   "both sides of a call are joined")
+            try "not audio".write(to: others, atomically: true, encoding: .utf8)
+            try? CallMix.join(mic, others)
+            expect((try? AVAudioFile(forReading: mic).length) == 150_000, "a broken call file doesn't harm the microphone's")
+            // The file of a recording that ended in a crash: the length was never written.
+            var cut = try Data(contentsOf: store.url("2", "wav"))
+            if let data = cut.range(of: Data("data".utf8)) { cut.replaceSubrange(data.upperBound..<data.upperBound + 4, with: Data(count: 4)) }
+            try cut.write(to: store.url("2", "wav"))
             let m = AppModel(store: store)
             expect(m.recordings.map(\.id) == ["3", "2", "1"], "newest first")
             expect(m.pending.count == 3, "interrupted ones come back as pending")
@@ -415,6 +457,10 @@ let app = NSApplication.shared
 let args = CommandLine.arguments
 if args.count == 3, args[1] == "--transcribe" {
     Task { exit(await Dev.transcribe(args[2])) }
+    app.setActivationPolicy(.prohibited)
+    app.run()
+} else if args.count == 3, args[1] == "--listen" {
+    Task { exit(await Dev.listen(args[2])) }
     app.setActivationPolicy(.prohibited)
     app.run()
 } else if args.count == 3, args[1] == "--get" {

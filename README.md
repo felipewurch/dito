@@ -13,6 +13,9 @@ Turns speech into text on your own Mac. Dito is a simple, lightweight menu bar a
 | Record and save | ⌃⌥G | Saves the audio to transcribe later |
 
 - Any of the three shortcuts stops the current recording.
+- For calls, Record and transcribe and Record and save also pick up what you hear, even with headphones. This includes any other sound the Mac plays, needs macOS 14.4 or later, and can be turned off in the settings. Let people know you're recording.
+- There's no time limit. An hour takes about 115 MB, or twice that during a call until it's transcribed.
+- If the microphone disconnects, Dito goes on with the one that's left, in a new recording.
 - A tab slides out of the notch to show the recording, the transcription progress and the result, then goes back in. On screens without a notch, it comes from below the menu bar.
 - After Record and transcribe, the text appears in the notch with a button to copy it.
 - The menu bar icon follows along: it moves with your voice, fills up from 0 to 100% during transcription and turns into a check mark at the end.
@@ -42,10 +45,11 @@ curl -fsSL https://github.com/felipewurch/dito/releases/latest/download/install.
 
 It downloads Dito (about 5 MB) and the best Whisper model for your Mac (574 MB), tests that it transcribes, puts Dito in Applications and opens it. If something stops it halfway, run the same line again: it continues from there.
 
-Then allow two things when Dito asks:
+Then allow these when Dito asks:
 
 1. **Microphone**, to record.
 2. **Accessibility**, to paste for you. Turn on Dito in System Settings > Privacy & Security > Accessibility. Without it, Dito copies the text and you paste it.
+3. **System audio recording**, to include the other people in your calls. Without it, Dito only records your microphone.
 
 To try it, click in any text field, press ⌃⌥D, speak, and press it again.
 
@@ -132,6 +136,7 @@ This needs Apple's command line tools (`xcode-select --install`). From a clone, 
 ./release.sh                                                   # creates dist/, with the installer and the finished app
 build/Dito.app/Contents/MacOS/Dito --check audio.wav /tmp/out  # tests; needs a 16 kHz mono WAV with speech
 build/Dito.app/Contents/MacOS/Dito --shots /tmp/screens        # images of each screen (the folder must exist)
+build/Dito.app/Contents/MacOS/Dito --listen /tmp/sound.wav     # records what the Mac plays for 8 seconds
 build/Dito.app/Contents/MacOS/Dito --get tiny-q5_1             # downloads a model the way the settings do; needs Dito installed
 ```
 
@@ -140,6 +145,7 @@ None of them uses the microphone. `--check` tries to reach example.com to confir
 ## Code
 
 - `AppModel.swift`: state, recording, transcription queue and dictation
+- `CallAudio.swift`: records what the Mac plays and joins it with the microphone
 - `Store.swift`: recording files
 - `Whisper.swift`: runs `whisper-cli`
 - `Offline.swift`: network block

@@ -25,6 +25,8 @@ struct Options: Equatable {
     var hover = false
     /// Control + Option + O opens the panel.
     var shortcut = false
+    /// Recordings include what the Mac plays, such as the other people in a call.
+    var calls = true
 
     var inBar: Bool { place != .notch }
     var inNotch: Bool { place != .menuBar }
@@ -45,6 +47,7 @@ struct Options: Equatable {
         o.floating = flag("floating", o.floating)
         o.hover = flag("hover", o.hover)
         o.shortcut = flag("shortcut", o.shortcut)
+        o.calls = flag("calls", o.calls)
         o.keepReachable()
         return o
     }
@@ -57,5 +60,6 @@ struct Options: Equatable {
         prefs.set(floating, forKey: "floating")
         prefs.set(hover, forKey: "hover")
         prefs.set(shortcut, forKey: "shortcut")
+        prefs.set(calls, forKey: "calls")
     }
 }

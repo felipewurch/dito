@@ -51,6 +51,7 @@ struct Store {
                 if r.duration == 0, let size = try? FileManager.default.attributesOfItem(atPath: url(r.id, "wav").path)[.size] as? Int {
                     r.duration = Double(max(0, size - 4096)) / 32000
                 }
+                Self.repair(url(r.id, "wav"))
                 r.status = .pending
                 try? save(r)
             }
@@ -58,8 +59,32 @@ struct Store {
         }.sorted { $0.id > $1.id }
     }
 
+    /// A WAV file only gets its length when the recording ends. After a crash or a power cut it says zero, and
+    /// Whisper can't read it: this writes the length of what was saved.
+    static func repair(_ wav: URL) {
+        guard let file = try? FileHandle(forUpdating: wav) else { return }
+        defer { try? file.close() }
+        func number(_ d: Data) -> UInt64 { d.reversed().reduce(0) { $0 << 8 | UInt64($1) } }
+        func bytes(_ n: UInt64) -> Data { Data((0..<4).map { UInt8(truncatingIfNeeded: n >> ($0 * 8)) }) }
+        guard let end = try? file.seekToEnd(), end < UInt64(UInt32.max), (try? file.seek(toOffset: 0)) != nil,
+              let head = try? file.read(upToCount: 12), head.count == 12, head.prefix(4) == Data("RIFF".utf8) else { return }
+        var at: UInt64 = 12
+        while at + 8 <= end, (try? file.seek(toOffset: at)) != nil, let chunk = try? file.read(upToCount: 8), chunk.count == 8 {
+            let size = number(chunk.suffix(4)), start = at + 8
+            if chunk.prefix(4) == Data("data".utf8) {
+                guard size == 0 || start + size > end else { return }
+                try? file.seek(toOffset: at + 4)
+                try? file.write(contentsOf: bytes((end - start) & ~1))
+                try? file.seek(toOffset: 4)
+                try? file.write(contentsOf: bytes(end - 8))
+                return
+            }
+            at = start + size + size % 2
+        }
+    }
+
     func trash(_ id: String) throws {
-        for ext in ["wav", "txt", "srt", "json"] {
+        for ext in ["wav", "call.wav", "txt", "srt", "json"] {
             let u = url(id, ext)
             if FileManager.default.fileExists(atPath: u.path) {
                 try FileManager.default.trashItem(at: u, resultingItemURL: nil)
