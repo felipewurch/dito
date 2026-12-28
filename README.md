@@ -68,3 +68,7 @@ Neither mode uses the microphone. `--check` tries to reach example.com to confir
 - `FloatingPanel.swift`: widget window
 - `Views.swift`: interface
 - `main.swift`: menu bar and test modes
+
+## License
+
+Copyright (c) 2026 Felipe Würch. Dito is free software under the [GNU General Public License v3.0](LICENSE): you can use, change and share it, but if you distribute a modified version, its source code must stay open under the same license. It comes with no warranty.
